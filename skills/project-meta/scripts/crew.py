@@ -256,7 +256,7 @@ def lead_summary(evs, s):
     u = lead_usage(evs)
     jobs = job_line(spend_by_job(evs, u and u['usd']), sum(e['kind'] == 'run' and (e.get('usage') or {}).get('usd') is None for e in evs))
     if jobs and u and u['partial']:
-        jobs += '; lead is higher: part of its time has no record'
+        jobs += '; some lead spend has no record'
     if u is None:
         return dict({'summary': 'lead session: usage unavailable'}, **({'jobs': jobs} if jobs else {})) if any(e['kind'] == 'lead' for e in evs) else None
     credits = []
@@ -538,8 +538,11 @@ def save_notes(root, name, task, report):
     listed, fence = False, None
     for x in text.split('\n'):
         f = re.match(r'\s*(`{3,}|~{3,})(.*)$', x)
-        if fence or (f and lines):  # code: line breaks matter
-            lines[-1] += '\n' + x.rstrip()
+        if fence or f:  # code: line breaks matter
+            if lines:
+                lines[-1] += '\n' + x.rstrip()
+            else:
+                lines.append(x.strip())
             if not fence:
                 fence = f.group(1)
             elif f and f.group(1).startswith(fence) and not f.group(2).strip():
