@@ -227,16 +227,18 @@ def lead_usage(evs):
 
 def spend_by_job(evs, lead_usd):
     """API-price spend of the lead (None: unknown) and of each job an agent had at the time of the run."""
-    first, now, out = {}, {}, collections.OrderedDict() if lead_usd is None else collections.OrderedDict(lead=lead_usd)
+    first, now, labelled, out = {}, {}, set(), collections.OrderedDict() if lead_usd is None else collections.OrderedDict(lead=lead_usd)
     for e in evs:
         if e['kind'] == 'agent' and e.get('job'):
             first.setdefault(e['id'], e['job'])  # also labels runs from before jobs existed
     for e in evs:
         if e['kind'] == 'agent':
             now[e['id']] = e.get('job')
+            if e.get('job'):
+                labelled.add(e['id'])
         usd = (e.get('usage') or {}).get('usd') if e['kind'] == 'run' else None
         if usd is not None:
-            job = now.get(e['agent']) or first.get(e['agent']) or 'other'
+            job = now.get(e['agent']) or (e['agent'] not in labelled and first.get(e['agent'])) or 'other'
             out[job] = out.get(job, 0) + usd
     return dict(out)
 
@@ -467,6 +469,16 @@ def parse_output(platform, text):
     return r
 
 
+def known_heading(text):
+    """(name, text after its colon) if this is one of the two report headings, else (None, '')."""
+    whole = re.match(r'(\*\*|__)((?:(?!\1).)+)\1\s*$', text)  # all of it is bold
+    m = re.match(r'(\*\*|__)?\s*(%s)\s*(:)?(?(1)\s*\1)\s*(:)?\s*(.*)$' % '|'.join(re.escape(h.strip('# ')) for h in (OPEN_HEADING, NOTES_HEADING)),
+                 whole.group(2) if whole else text, re.I)
+    if not m or not (m.group(3) or m.group(4) or not m.group(5).strip('# \t')):
+        return None, ''
+    return m.group(2).lower(), m.group(5).strip() if m.group(3) or m.group(4) else ''
+
+
 def section(report, heading):
     """Text of the last section with this name, or None. Accepts any heading level, case and bold; skips code blocks."""
     name, found, level, fence = heading.strip('# ').lower(), None, 0, None
@@ -481,11 +493,10 @@ def section(report, heading):
             h = re.match(r' {0,3}(?:(#{1,6})[ \t]+|(?=\*\*|__))(.+)$', line)
             if h:
                 depth = len(h.group(1) or '') or 7  # bold used as a heading ranks below real ones
-                title, colon, rest = re.sub(r'\*\*|__|[ \t]+#+[ \t]*$', '', h.group(2)).partition(':')
-                title = title.strip().lower()
-                ours = title in (OPEN_HEADING.strip('# ').lower(), NOTES_HEADING.strip('# ').lower())
-                if ours and title == name:
-                    found, level, inside = [rest.strip()] if rest.strip() else [], depth, True
+                title, rest = known_heading(h.group(2))
+                ours = title is not None
+                if title == name:
+                    found, level, inside = [rest] if rest else [], depth, True
                     continue
                 if ours or (h.group(1) and depth <= level):
                     inside = False
@@ -520,21 +531,27 @@ def save_notes(root, name, task, report):
     text = text.split('\n')
     if is_none(text[0]):
         return
-    lines, last = [], ''
-    listed = any(re.match(r'\s*[-*] ', x) for x in text)
+    lines, item, gap = [], r'\s*(?:[-*+]|\d+[.)])\s+', False
+    listed = False
     for x in text:
-        if re.match(r'\s*[-*] ', x) or (x.strip() and not listed):
+        if not x.strip():
+            gap = True
+            continue
+        if re.match(item, x):
+            lines.append(re.sub(item, '', x, count=1).strip())
+            listed = True
+        elif not listed:
             lines.append(x.strip())
-        elif x.strip() and last.strip() and lines:
+        elif gap:
+            break  # prose after the list
+        else:
             lines[-1] += ' ' + x.strip()  # a wrapped list item
-        elif lines and not listed:
-            break  # plain text: first paragraph only
-        last = x
+        gap = False
     lines = lines[:5]
     p = agent_file(root, name)
     old = read_text(p)
     head, _, notes = old.partition('\n## Notes\n')
-    keep = (notes.strip().splitlines() + ['- (%s) %s' % (task, x.lstrip('-* ')) for x in lines])[-40:]
+    keep = (notes.strip().splitlines() + ['- (%s) %s' % (task, x) for x in lines])[-40:]
     with open(p, 'w', encoding='utf-8') as f:
         f.write(head.rstrip() + '\n\n## Notes\n' + '\n'.join(keep) + '\n')
 
@@ -638,7 +655,8 @@ def c_hire(a):
     elif a.name in c['agents']:  # back under a new role: do not leave the old one in its file
         head, mark, notes = read_text(agent_file(root, a.name)).partition('\n## Notes\n')
         with open(agent_file(root, a.name), 'w', encoding='utf-8') as f:
-            f.write(head.replace(c['agents'][a.name]['role'], a.role) + mark + notes)
+            title, br, rest = head.partition('\n')
+            f.write(title + br + rest.replace(c['agents'][a.name]['role'], a.role, 1) + mark + notes)
     cp.append(root, 'agent', id=a.name, platform=cat['profiles'][a.model]['platform'], model=a.model, role=a.role, job=a.job, session=a.session)
     print('%s is on the roster; its memory is %s' % (a.name, agent_file(root, a.name)))
 
