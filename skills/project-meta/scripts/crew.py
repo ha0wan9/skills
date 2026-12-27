@@ -252,7 +252,9 @@ def find_cli(platform):
 def command(platform, exe, model, session, write, cwd, effort):
     if platform == 'codex':
         # resume takes no -s/-C, so the sandbox goes in as config and the folder as cwd
-        opts = ['--json', '-m', model, '-c', 'sandbox_mode="%s"' % ('workspace-write' if write else 'read-only'), '-c', 'model_reasoning_effort="%s"' % effort]
+        opts = ['--json', '-m', model, '-c', 'sandbox_mode="%s"' % ('workspace-write' if write else 'read-only'), '--effort', effort]
+        if not cp.git(cwd, 'rev-parse', '--show-toplevel'):
+            opts.append('--skip-git-repo-check')  # Codex wants git as an undo; here pool snapshots are the undo
         return [exe, 'exec'] + (['resume'] if session else []) + opts + ([session] if session else []) + ['-']
     if platform == 'claude':
         cmd = [exe, '-p', '--output-format', 'stream-json', '--verbose', '--model', model, '--effort', effort,
@@ -261,8 +263,38 @@ def command(platform, exe, model, session, write, cwd, effort):
     die('run supports claude and codex; use a brief file for ' + platform)
 
 
+def child_env(platform):
+    env = dict(os.environ, CREW_WORKER='1')
+    if platform == 'claude' and env.get('CLAUDECODE'):
+        # a Claude host injects its own session settings; the child must use the user's CLI sign-in instead
+        env = {k: v for k, v in env.items() if k == 'CLAUDE_CONFIG_DIR' or not k.startswith(('CLAUDE', 'ANTHROPIC'))}
+    return env
+
+
+def codex_usage(session, since):
+    """A failed Codex run reports no usage, but its log has it."""
+    u, seen = {'input': 0, 'cached': 0, 'output': 0}, set()
+    for f in glob.glob(os.path.expanduser('~/.codex/sessions/**/*%s.jsonl' % session), recursive=True):
+        with open(f, encoding='utf-8', errors='replace') as fh:
+            for line in fh:
+                if '"token_count"' not in line:
+                    continue
+                try:
+                    d = json.loads(line)
+                except ValueError:
+                    continue
+                i = (d.get('payload') or {}).get('info') or {}
+                x, key = i.get('last_token_usage'), json.dumps(i.get('total_token_usage'))
+                if x and key not in seen and cp.epoch(d['timestamp']) >= since:
+                    seen.add(key)
+                    c = x.get('cached_input_tokens', 0)
+                    for k, v in (('input', x['input_tokens'] - c), ('cached', c), ('output', x['output_tokens'])):
+                        u[k] += v
+    return dict(u, tokens=sum(u.values())) if seen else None
+
+
 def parse_output(platform, text):
-    r = {'session': None, 'report': '', 'usage': None, 'error': None, 'reading': None}
+    said, r = [], {'session': None, 'report': '', 'usage': None, 'error': None, 'reading': None}
     for line in text.splitlines():
         try:
             d = json.loads(line)
@@ -275,6 +307,7 @@ def parse_output(platform, text):
             r['session'] = d.get('thread_id')
         elif k == 'item.completed' and (d.get('item') or {}).get('type') == 'agent_message':
             r['report'] = d['item'].get('text') or r['report']
+            said.append(r['report'])
         elif k == 'turn.completed':
             u = d.get('usage') or {}
             c = u.get('cached_input_tokens', 0)
@@ -298,6 +331,8 @@ def parse_output(platform, text):
                 r['error'] = str(d.get('result'))[:400]
     if r['usage']:
         r['usage']['tokens'] = sum(r['usage'].values())
+    if len(said) > 1 and not r['usage']:  # cut short: keep what it said on the way
+        r['report'] = '\n\n'.join(said)
     return r
 
 
@@ -305,8 +340,7 @@ def prompt_for(root, agent, task, brief, resumed):
     parts = []
     if not resumed:
         parts += ['You are "%s", a standing agent on this project. Role: %s' % (agent['id'], agent['role']), read_text(agent_file(root, agent['id'])).strip()]
-        parts.append('You work for a lead agent. Do your own task only: do not start other agents, commit, push, or publish.')
-    parts += [brief.strip(), 'Credit cap for this task: %g. If you will not finish within it, stop and report.' % task['credits'][1],
+    parts += ['You work for a lead agent. Do your own task only: do not start other agents, commit, push, or publish.', brief.strip(), 'Credit cap for this task: %g. If you will not finish within it, stop and report.' % task['credits'][1],
               'End your report with "%s" and up to 5 lines that would save time on a later task here, or "none".' % NOTES_HEADING]
     return '\n\n'.join(p for p in parts if p)
 
@@ -361,7 +395,7 @@ def c_brief(a):
     cp.print_pool(s)
     cp.print_forecast(plan, s)
     print('\n## Work')
-    passed = {n['task'] for n in s['nodes'].values() if n['status'] == 'pass'}
+    passed = cp.done_tasks(s)
     for t in plan['tasks']:
         state = 'done' if t['id'] in passed else 'RUNNING since %s' % time.strftime('%H:%M', time.localtime(s['open'][t['id']]['at'])) if t['id'] in s['open'] else 'todo'
         print('- %s [%s] %s (%s)%s' % (t['id'], state, t['title'], t['platform'], '' if state == 'done' else '; accept: ' + t.get('accept', '-')))
@@ -432,7 +466,9 @@ def c_route(a):
             r['tokens'][0] / 1e6, r['tokens'][1] / 1e6, r['basis'], 'agent: ' + ', '.join(mine) if mine else 'no agent yet: hire one'))
     for r in no:
         print('   %-18s no: %s' % (r['model'], r['why']))
-    if not ok:
+    if not ok and any('reading' in r['why'] or 'calibrated' in r['why'] for r in no):
+        print('missing data: run credit_pool.py read, then calibrate. With no usage history yet, set credits in the plan by hand.')
+    elif not ok:
         print('nothing fits. Wait for a reset, cut the scope, or ask the user. Do not lower the tier.')
     if a.apply and ok:
         if not a.task:
@@ -466,11 +502,15 @@ def c_run(a):
         die('unknown agent %s; hire it first' % a.agent)
     if g['platform'] != t['platform']:
         die('task %s is planned for %s but %s runs on %s; run route --apply first' % (a.task, t['platform'], a.agent, g['platform']))
+    tier = {m: p['tier'] for m, p in catalog()['profiles'].items()}
+    if tier.get(g['model'], 9) < tier.get(t.get('model'), 0):
+        die('%s is planned for %s, and %s runs the smaller %s; hire a fitting agent' % (a.task, t['model'], a.agent, g['model']))
     brief = read_text(cp.cdir(root, 'briefs', a.task + '.md'))
     if not brief:
         die('write the brief first: ' + cp.cdir(root, 'briefs', a.task + '.md'))
     session = None if a.fresh or g['session_tasks'] >= TASKS_PER_SESSION else g['session']
-    text = prompt_for(root, g, t, brief, bool(session))
+    # an imported session has not met its role yet
+    text = prompt_for(root, g, t, brief, bool(session) and g['session_tasks'] > 0)
     if a.print_prompt:
         print(text)
         return
@@ -478,11 +518,13 @@ def c_run(a):
     if not exe:
         die('no %s command line found; set CREW_%s to its path, or use --print-prompt and pass it on yourself' % (g['platform'], g['platform'].upper()))
     if a.task not in s['open']:
-        r = subprocess.run([sys.executable, os.path.join(cp.SKILL, 'scripts', 'credit_pool.py'), 'start', a.task] + (['--approved', a.approved] if a.approved else []), cwd=root)
+        r = subprocess.run([sys.executable, os.path.join(cp.SKILL, 'scripts', 'credit_pool.py'), 'start', a.task] + (['--approved', a.approved] if a.approved else []) + (['--branch', a.branch] if a.branch else []), cwd=root)
         if r.returncode:
             sys.exit(r.returncode)
-    cwd = os.path.abspath(a.dir) if a.dir else root
-    env = dict(os.environ, CREW_WORKER='1')
+        s = cp.fold(cp.events(root))
+    route_dir = s['branches'][s['open'][a.task]['branch']].get('dir')
+    cwd = os.path.abspath(a.dir or route_dir or root)
+    env = child_env(g['platform'])
     t0, limit, timed_out = time.time(), a.timeout or max(10, 2 * t['minutes']), False
     p = subprocess.Popen(command(g['platform'], exe, g['model'], session, a.write, cwd, a.effort), cwd=cwd, env=env,
                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
@@ -492,6 +534,8 @@ def c_run(a):
         p.kill()
         out, timed_out = p.communicate()[0], True
     r = parse_output(g['platform'], out.decode('utf-8', 'replace'))
+    if not r['usage'] and g['platform'] == 'codex' and (r['session'] or session):
+        r['usage'] = codex_usage(r['session'] or session, t0)
     if r['usage']:
         r['usage']['usd'] = cost_usd(catalog()['models'], g['model'], dict({'write5m': 0, 'write1h': 0}, **r['usage']))
     if r['reading']:
@@ -576,7 +620,8 @@ def main():
     p = cmd('run', c_run, 'give one task to one agent and wait')
     p.add_argument('task')
     p.add_argument('--agent', required=True)
-    p.add_argument('--dir', help='working folder, for example a git worktree')
+    p.add_argument('--dir', help='working folder; default is the folder of the route')
+    p.add_argument('--branch', help='route to start the task on')
     p.add_argument('--write', action='store_true', help='allow edits; default is read-only')
     p.add_argument('--effort', choices=['low', 'medium', 'high'], default='medium')
     p.add_argument('--fresh', action='store_true', help='new session; the agent keeps its notes')
@@ -587,6 +632,9 @@ def main():
     p.add_argument('--days', type=float, default=7)
     cmd('review', c_review, 'where estimates or models were wrong')
     a = ap.parse_args()
+    if a.fn in (c_lead, c_hire, c_retire, c_route):  # not run: it would block everyone while the agent works
+        with cp.locked(cp.find_root()):
+            return a.fn(a)
     a.fn(a)
 
 

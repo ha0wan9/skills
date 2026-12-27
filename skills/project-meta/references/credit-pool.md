@@ -10,6 +10,8 @@ this page and a live reading disagree, trust the reading.
 - Credits are **not interchangeable across platforms**. `calibrate` estimates what a window is worth at
   API prices. That compares size, not capability, and is not what the user pays.
 - A weekly cap sits above the 5-hour window. Where the ratio is known, `available` is the smaller of the two.
+- When tasks overlap on one platform, what was burned meanwhile is split evenly and marked approximate.
+- Once a route is adopted, only work on it and on the nodes it grew from counts as done.
 - Percentages are whole numbers and may lag, so do not judge a task under about 2 credits on its own.
 
 ## Reading each platform

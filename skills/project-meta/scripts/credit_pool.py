@@ -11,20 +11,24 @@ import collections
 import fnmatch
 import glob
 import json
+import math
 import os
+import re
 import shutil
 import subprocess
 import sys
 import time
 import zipfile
-from datetime import datetime, timezone
+from contextlib import contextmanager
+from datetime import datetime
+from pathlib import Path
 
 SKILL = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WINDOW = 5 * 3600
 RESERVE = 0.15
 SAME_WINDOW = 1800  # reset times jitter by seconds; real windows are hours apart
 SKIP_DIRS = {'.git', 'node_modules', '__pycache__', '.venv', 'venv', 'dist', 'build', '.next'}
-SKIP_FILES = ['.env', '.env.*', '*.pem', '*.key', '*credentials*', 'id_rsa*']
+SKIP_FILES = ['.env', '.env.*', '*.pem', '*.key', '*credentials*', 'id_rsa*', 'id_ed25519*', '.npmrc', '.netrc', '.pypirc', '*.p12', '*.pfx']
 MAX_SNAPSHOT = 200 * 1024 * 1024
 STATUSES = ['pass', 'partial', 'fail']
 
@@ -79,8 +83,12 @@ def load_plan(root):
         for k in ('id', 'title', 'platform', 'credits', 'minutes'):
             if k not in t:
                 die('task %s lacks "%s"' % (t.get('id', '?'), k))
+        if not re.match(r'^[\w-]+$', str(t['id'])):  # ids become file names
+            die('task id %r: use letters, digits, - and _ only' % t['id'])
         if t['id'] in seen:
             die('duplicate task id ' + t['id'])
+        if not all(isinstance(x, (int, float)) and x >= 0 for x in list(t['credits']) + [t['minutes']]):
+            die('task %s: credits and minutes must be numbers' % t['id'])
         if len(t['credits']) != 2 or t['credits'][0] > t['credits'][1]:
             die('task %s: credits must be [P50, P80]' % t['id'])
         for n in t.get('needs', []):
@@ -104,10 +112,29 @@ def events(root):
     return out
 
 
+_lock_depth = 0
+
+
+@contextmanager
+def locked(root):
+    """One writer at a time, across processes. Commands read the ledger, then add to it."""
+    global _lock_depth
+    if _lock_depth:
+        yield
+        return
+    from dispatch_ledger import _open_claims_for_update
+    with _open_claims_for_update(Path(cdir(root, 'lock'))):
+        _lock_depth += 1
+        try:
+            yield
+        finally:
+            _lock_depth -= 1
+
+
 def append(root, kind, **kw):
     e = {'kind': kind, 'at': kw.pop('at', None) or time.time()}
     e.update(kw)
-    with open(cdir(root, 'ledger.jsonl'), 'a', encoding='utf-8') as f:
+    with locked(root), open(cdir(root, 'ledger.jsonl'), 'a', encoding='utf-8') as f:
         f.write(json.dumps(e, ensure_ascii=False) + '\n')
     return e
 
@@ -144,6 +171,22 @@ def fold(evs):
 def head(s, branch):
     ns = [n['id'] for n in s['nodes'].values() if n['branch'] == branch]
     return ns[-1] if ns else s['branches'][branch].get('from')
+
+
+def adopted(s):
+    return next((b['id'] for b in s['branches'].values() if b['status'] == 'adopted'), None)
+
+
+def done_tasks(s):
+    """Tasks passed on the adopted route and the nodes it grew from; on any route while none is adopted."""
+    nodes = s['nodes'].values()
+    if adopted(s):
+        keep, at = [], head(s, adopted(s))
+        while at in s['nodes']:
+            keep.append(s['nodes'][at])
+            at = s['nodes'][at].get('parent')
+        nodes = keep
+    return {n['task'] for n in nodes if n['status'] == 'pass' and n.get('task')}
 
 
 # ---------- reading quotas ----------
@@ -254,14 +297,18 @@ def current(s, platform, now=None):
     ratio = (s['calibration'].get(platform) or {}).get('weekly_per_credit')
     left = 100 - used
     wk_left = (100 - weekly) / ratio if ratio and weekly is not None else None
+    if weekly is not None and weekly >= 100:
+        wk_left = 0
     return {'platform': platform, 'plan': r.get('plan'), 'used': used, 'weekly': weekly, 'reset': reset,
             'weekly_reset': r.get('weekly_reset'), 'at': r['at'], 'assumed_reset': assumed, 'source': r.get('source'),
             'available': max(0, min(left, wk_left) if wk_left is not None else left),
             'weekly_left_credits': wk_left}
 
 
-def spent_between(readings, t0, t1):
-    """Credits burned between two times. Adds up rises, and restarts the count when the window resets."""
+def spent_between(readings, t0, t1, others=()):
+    """Credits burned between two times. Adds up rises, and restarts the count when the window resets.
+
+    `others` are (start, end) of tasks on the same platform; what was burned while they ran is split evenly."""
     before = [r for r in readings if r['at'] <= t0]
     seq = before[-1:] + [r for r in readings if t0 < r['at'] <= t1]
     if len(seq) < 2:
@@ -270,11 +317,13 @@ def spent_between(readings, t0, t1):
     for a, b in zip(seq, seq[1:]):
         crossed = a.get('reset') and (b['at'] >= a['reset'] or
                                       (b.get('reset') and abs(b['reset'] - a['reset']) > SAME_WINDOW))
+        mid = (max(a['at'], t0) + b['at']) / 2
+        share = 1.0 + sum(x <= mid < y for x, y in others)
         if crossed:
-            total += b['used']
+            total += b['used'] / share
             approx = True  # whatever was burned just before the reset is not visible
         else:
-            total += max(0, b['used'] - a['used'])
+            total += max(0, b['used'] - a['used']) / share
     return round(total, 1), approx
 
 
@@ -381,7 +430,7 @@ def calibrate_claude(R, s):
 
 def tiers(plan, s, hours, now=None):
     now = now or time.time()
-    done = {n['task'] for n in s['nodes'].values() if n['status'] == 'pass' and n.get('task')}
+    done = done_tasks(s)
     todo = [t for t in plan.get('tasks', []) if t['id'] not in done]
     out = []
     for h in hours:
@@ -433,18 +482,16 @@ def tiers(plan, s, hours, now=None):
 def forecast(plan, s, now=None):
     """Can the credits free now finish the first delivery, given how estimates have held up so far?"""
     byid = {t['id']: t for t in plan.get('tasks', [])}
-    ratios, done = [], set()
-    for n in s['nodes'].values():
+    done, spent, guess = done_tasks(s), collections.Counter(), {}
+    for n in s['nodes'].values():  # failed attempts count toward the task that finally passed
         t = byid.get(n.get('task'))
-        if not t:
-            continue
-        if n['status'] == 'pass':
-            done.add(t['id'])
-        c = (n.get('cost') or {}).get(t['platform'])
-        if c is not None and t['credits'][0]:
-            ratios.append(c / float(t['credits'][0]))
-    ratios.sort()
-    ratio = ratios[len(ratios) // 2] if ratios else 1.0
+        c = (n.get('cost') or {}).get(t['platform']) if t else None
+        if c is not None:
+            spent[t['id']] += c
+            guess.setdefault(t['id'], (n.get('estimate') or t['credits'])[0])
+    ratios = [max(0.1, spent[i] / float(guess[i])) for i in spent if i in done and guess[i]]
+    # one more vote for "the estimate was right", so a single odd task cannot swing the forecast
+    ratio = math.exp(sum(map(math.log, ratios)) / (len(ratios) + 1))
     out = []
     todo = [t for t in byid.values() if t.get('mvp') and t['id'] not in done]
     for p in sorted({t['platform'] for t in todo}):
@@ -465,7 +512,7 @@ def print_forecast(plan, s):
         print('first delivery on %-12s needs %g-%g credits, %s free after reserve: %s%s' % (
             x['platform'], x['likely'], x['high'], '?' if x['have'] is None else '%g' % x['have'], x['state'].upper(), when))
     if f['platforms']:
-        print('  estimates scaled by %gx from %d finished task(s)' % (f['ratio'], f['samples']))
+        print('  estimates scaled by %gx after %d finished task(s)' % (f['ratio'], f['samples']))
 
 
 # ---------- snapshots ----------
@@ -487,8 +534,14 @@ def snapshot(src, root, nid):
     top = git(src, 'rev-parse', '--show-toplevel')
     if top and os.path.realpath(top) == os.path.realpath(src) and git(src, 'status', '--porcelain', '--', '.', ':!.harness/pool') == '':
         return {'type': 'git', 'ref': git(src, 'rev-parse', 'HEAD')}
-    files, size, skipped, src = [], 0, [], long(src)
-    for d, dirs, names in os.walk(src):
+    files, size, skipped = [], 0, []
+    listed = git(src, 'ls-files', '-coz', '--exclude-standard') if top else None  # leaves out what git ignores
+    src = long(src)
+    if listed:
+        walk = [(os.path.dirname(p), [], [os.path.basename(p)]) for p in (os.path.join(src, *x.split('/')) for x in listed.split('\0') if x)]
+    else:
+        walk = os.walk(src)
+    for d, dirs, names in walk:
         dirs[:] = [x for x in dirs if x not in SKIP_DIRS and not (x == 'pool' and os.path.basename(d) == '.harness')]
         for n in names:
             p = os.path.join(d, n)
@@ -568,6 +621,7 @@ def c_start(a):
     s = fold(events(root))
     if a.task in s['open']:
         die(a.task + ' is already open')
+    a.branch = a.branch or adopted(s) or 'main'
     if a.branch not in s['branches']:
         die('unknown branch ' + a.branch)
     take_readings(root, a)
@@ -602,21 +656,31 @@ def c_done(a):
     s, now = fold(events(root)), time.time()
     task = next(t for t in plan['tasks'] if t['id'] == a.task)
     others = [x for x in s['open'] if x != a.task]
+    spans, began, on = [], {}, {t['id']: t['platform'] for t in plan['tasks']}
+    evs = events(root)
+    for e in evs:
+        if e['kind'] == 'start':
+            began[e['task']] = e['at']
+        elif e['kind'] == 'node' and e['task'] in began:
+            spans.append((e['task'], began.pop(e['task']), e['at']))
+    spans = [(x, y) for i, x, y in spans + [(i, x, now) for i, x in began.items()] if i != a.task and on.get(i) == task['platform'] and y > st['at']]
     cost, approx = {}, False
     for p, rs in s['readings'].items():
-        c, ap = spent_between(rs, st['at'], now)
+        c, ap = spent_between(rs, st['at'], now, spans if p == task['platform'] else ())
         if p == task['platform'] or (c and not others):
             cost[p] = c
             approx = approx or ap
-    same = [x for x in others for t in plan['tasks'] if t['id'] == x and t['platform'] == task['platform']]
     nid = 'n%d' % len(s['nodes'])
     snap = snapshot(os.path.abspath(a.dir) if a.dir else s['branches'][st['branch']].get('dir') or root, root, nid)
-    run = next((e for e in reversed(events(root)) if e['kind'] == 'run' and e['task'] == a.task and e['at'] >= st['at']), {})
-    append(root, 'node', id=nid, model=a.model or run.get('model') or task.get('model'), usage=run.get('usage'), agent=run.get('agent'),
+    runs = [e for e in evs if e['kind'] == 'run' and e['task'] == a.task and e['at'] >= st['at']]
+    run, usage = runs[-1] if runs else {}, collections.Counter()
+    for e in runs:  # retries are part of what the task cost
+        usage.update({k: v for k, v in (e.get('usage') or {}).items() if v})
+    append(root, 'node', id=nid, model=a.model or run.get('model') or task.get('model'), usage=dict(usage) or None, agent=run.get('agent'),
            size=task.get('size'), difficulty=task.get('difficulty'), estimate=task['credits'], cause=a.cause, parent=head(s, st['branch']), branch=st['branch'], task=a.task, title=a.title or task['title'],
-           status=a.status, evidence=a.evidence, metrics=metrics, cost=cost, approx=approx or bool(same),
+           status=a.status, evidence=a.evidence, metrics=metrics, cost=cost, approx=approx or bool(spans),
            minutes=round((now - st['at']) / 60, 1), snapshot=snap, by=a.by or task['platform'], checked_by=a.checked_by)
-    print('%s %s %s cost %s%s' % (nid, a.task, a.status, cost, ' (approximate)' if approx or same else ''))
+    print('%s %s %s cost %s%s' % (nid, a.task, a.status, cost, ' (approximate)' if approx or spans else ''))
     c = cost.get(task['platform'])
     if c is None:
         print('cost unknown: no %s reading on both sides of this task' % task['platform'])
@@ -696,6 +760,8 @@ def print_pool(s):
             p, c['used'], '?' if c['weekly'] is None else '%g%%' % c['weekly'], round(c['available'], 1),
             datetime.fromtimestamp(c['reset']).strftime('%m-%d %H:%M') if c['reset'] else 'on next use',
             '  (window has reset since the last reading)' if c['assumed_reset'] else ''))
+        if c['weekly'] is not None and c['weekly'] >= 100:
+            print('  weekly limit reached: nothing to spend until it resets')
         if c['reset'] and c['reset'] - time.time() < 3600 and c['available'] >= 20:
             print('  %g of these expire within the hour: use this platform first' % round(c['available'], 1))
 
@@ -717,18 +783,23 @@ def c_status(a):
 
 def c_render(a):
     root = find_root()
+    if a.out:
+        d = os.path.dirname(os.path.abspath(a.out))
+        while not os.path.isdir(d):
+            d = os.path.dirname(d)
+        if git(d, 'rev-parse', '--show-toplevel') and git(d, 'check-ignore', '-q', os.path.abspath(a.out)) is None:
+            die('%s is not git-ignored, and this page holds personal quota data' % a.out)
     plan, s = load_plan(root), fold(events(root))
     now = time.time()
     data = {'now': now, 'plan': plan, 'root': root,
             'pool': [dict(current(s, p, now), cal=s['calibration'].get(p)) for p in s['readings']],
             'nodes': list(s['nodes'].values()), 'branches': list(s['branches'].values()),
             'open': list(s['open'].values()), 'decisions': list(s['decisions'].values()),
-            'tiers': tiers(plan, s, a.hours, now) if plan['tasks'] else [], 'forecast': forecast(plan, s, now), 'reserve': RESERVE}
+            'tiers': tiers(plan, s, a.hours, now) if plan['tasks'] else [], 'forecast': forecast(plan, s, now), 'reserve': RESERVE, 'done': sorted(done_tasks(s))}
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import crew
     data['crew'] = crew.dashboard(root, plan, s, events(root))
     import board  # same skill; owns the board store and the dashboard template
-    from pathlib import Path
     r = Path(root)
     if board.paths(r)['items'].exists():
         page = board.dashboard_data(r)
@@ -751,9 +822,9 @@ def main():
     sub = ap.add_subparsers(dest='cmd')
     sub.required = True
 
-    def cmd(name, fn, help_):
+    def cmd(name, fn, help_, writes=True):
         p = sub.add_parser(name, help=help_)
-        p.set_defaults(fn=fn)
+        p.set_defaults(fn=fn, writes=writes)
         return p
 
     def quota(p):
@@ -766,11 +837,11 @@ def main():
     p.add_argument('--dir', default='.')
     quota(cmd('read', c_read, 'record current quota'))
     cmd('calibrate', c_calibrate, 'estimate what one credit is worth')
-    p = cmd('tiers', c_tiers, 'what fits in each budget')
+    p = cmd('tiers', c_tiers, 'what fits in each budget', False)
     p.add_argument('hours', nargs='*', type=float, default=[2, 3, 4])
     p = cmd('start', c_start, 'open a task')
     p.add_argument('task')
-    p.add_argument('--branch', default='main')
+    p.add_argument('--branch', help='route; default is the adopted one, else main')
     p.add_argument('--approved', metavar='REASON', help='the user agreed to go past the stop line')
     quota(p)
     p = cmd('done', c_done, 'close a task and create a node')
@@ -812,12 +883,17 @@ def main():
     p.add_argument('id')
     p.add_argument('--actual', required=True)
     p.add_argument('--verdict', choices=['better', 'as-expected', 'worse'], required=True)
-    cmd('status', c_status, 'text summary')
-    p = cmd('render', c_render, 'write the dashboard')
+    cmd('status', c_status, 'text summary', False)
+    p = cmd('render', c_render, 'write the dashboard', False)
     p.add_argument('--hours', nargs='*', type=float, default=[2, 3, 4])
     p.add_argument('--out')
     a = ap.parse_args()
-    a.fn(a)
+    if not a.writes or a.fn is c_init:
+        return a.fn(a)
+    if os.environ.get('CREW_WORKER'):
+        die('workers may not change the ledger; report back to the lead')
+    with locked(find_root()):
+        a.fn(a)
 
 
 if __name__ == '__main__':

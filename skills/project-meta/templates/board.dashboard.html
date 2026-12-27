@@ -524,7 +524,7 @@
         <div class="roadmap" id="roadmap"></div>
       </section>
     </div>
-    <div class="tab-panel" id="tab-budget" data-screen-label="Budget">
+    <div class="tab-panel" id="tab-budget" style="display:none" data-screen-label="Budget">
       <section>
         <p id="pool-goal"></p>
         <div class="pool-top">
@@ -1545,16 +1545,14 @@
       $("pool-goal").textContent = `${P.plan.title}: ${P.plan.goal}`;
 
       // summary
-      const passed = new Set(P.nodes.filter(n => n.status === "pass").map(n => n.task));
+      const passed = new Set(P.done);
       const must = tasks.filter(t => t.mvp), spent = {};
       P.nodes.forEach(n => Object.entries(n.cost || {}).forEach(([k, v]) => { if (v != null) spent[k] = (spent[k] || 0) + v; }));
-      const ratios = P.nodes.map(n => { const t = byTask[n.task], c = t && (n.cost || {})[t.platform]; return c == null || !t.credits[0] ? null : c / t.credits[0]; }).filter(x => x != null).sort((a, b) => a - b);
-      const mid = ratios.length ? ratios[Math.floor(ratios.length / 2)] : null;
       const checked = P.nodes.filter(n => n.checked_by && n.checked_by !== n.by).length;
       $("pool-sum").innerHTML = `<h2>First delivery</h2><div class="pool-big">${must.filter(t => passed.has(t.id)).length} of ${must.length}</div>
         <p class="pool-note">must-have tasks passed</p>${P.forecast.platforms.map(f => `<p>${tag(...({ fits: ["✓ credits cover the rest", "ok"], tight: ["◐ credits are tight", "warn"], short: ["✕ not enough credits now", "bad"], unknown: ["? no reading", "warn"] })[f.state])} <small>${esc(f.platform)}: needs ${num(f.likely)}–${num(f.high)}, ${num(f.have)} free after reserve${f.state === "short" && f.reset ? ", resets " + esc(time(f.reset)) : ""}</small></p>`).join("")}<p>${esc(P.plan.mvp || "")}</p>
         <p class="pool-note">Spent: ${esc(Object.entries(spent).map(([k, v]) => `${k} ${num(v)}`).join(", ") || "nothing recorded")} credits</p>
-        <p class="pool-note">Actual vs P50 estimate: ${mid == null ? "no data yet" : num(mid) + "× (median)"}</p>
+        <p class="pool-note">Actual vs P50 estimate: ${P.forecast.samples ? `${P.forecast.ratio}× after ${P.forecast.samples} task${P.forecast.samples === 1 ? "" : "s"}, damped` : "no data yet"}</p>
         <p class="pool-note">Checked by another platform: ${checked} of ${P.nodes.length} nodes</p>`;
 
       // pool

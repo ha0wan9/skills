@@ -14,8 +14,10 @@ State lives in `.harness/pool/`, not in a conversation, so any session can pick 
 
 | Lead | Codex agents | Claude agents |
 |---|---|---|
-| Claude desktop app | `crew.py run` | Built-in subagents: pass them `run --print-prompt`. Programs cannot use the app's sign-in |
-| Codex, or a terminal | `crew.py run` | `crew.py run`, after the user signs in once with `claude auth login` |
+| Claude desktop app | `crew.py run` | `crew.py run`, or built-in subagents given `run --print-prompt` |
+| Codex, or a terminal | `crew.py run` | `crew.py run` |
+
+`crew.py run` for Claude uses the command line's own sign-in: the user runs `claude auth login` once.
 
 ## Agents persist, sessions do not
 
@@ -24,8 +26,13 @@ session, so it remembers the project. A long session rereads its whole history a
 tasks `run` starts a new one that begins from the notes. Every report ends with notes for next time, which are
 appended to that file (newest 40 lines kept). Prune the file when it goes stale.
 
+If a provider's safety filter stops a run, `run` keeps what the agent said so far. Do not reword the request to
+get past it: give that part to another platform or check it yourself.
+
 Hire by standing role (for example implementer, reviewer), not per task. Two or three is usually enough.
-Runs are read-only unless `--write`; give writers their own git worktree with `--dir`.
+Runs are read-only unless `--write`; give writers their own folder with `--dir`. A git worktree keeps its data in
+the main repo, and an agent's sandbox may not be able to read that: if git fails there, use a separate clone
+(`git clone <repo> <folder>`) and bring the commit back with `git fetch <folder>`.
 
 ## Choosing a model
 
