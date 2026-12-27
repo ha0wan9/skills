@@ -10,7 +10,8 @@
     "change my USER.md preferences",
     "install the hooks pack",
     "pressure-test this skill's MUST rules",
-    "make a build plan for this milestone"
+    "make a build plan for this milestone",
+    "what can Claude and Codex finish in a 3 hour credit budget"
   ],
   "should_not_trigger": [
     "fix this null pointer bug",

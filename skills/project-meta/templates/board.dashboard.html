@@ -456,7 +456,47 @@
       .profile-grid { grid-template-columns: 1fr; }
       .cap-grid { grid-template-columns: 1fr; }
     }
-  </style>
+
+    /* Budget tab */
+    .pool-top { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: 20px; }
+    .pool-card { border: 1px solid var(--border); border-radius: var(--radius-card); background: var(--card); padding: 18px; min-width: 0; }
+    .pool-card h2 { margin: 0 0 12px; }
+    .pool-big { font: 600 44px/1 var(--font-heading); }
+    .pool-note { color: var(--fg-2); font-size: 13px; margin: 6px 0 0; }
+    .pool-row { display: grid; grid-template-columns: 110px minmax(0, 1fr) 210px; gap: 12px; align-items: center; padding: 8px 0; }
+    .pool-row small { display: block; color: var(--fg-2); font-size: 13px; }
+    .pool-bar { position: relative; height: 14px; border-radius: 4px; background: var(--muted); }
+    .pool-bar i { position: absolute; top: 0; bottom: 0; border-radius: 4px; }
+    .pool-bar .used { background: var(--primary); }
+    .pool-bar .range { background: oklch(0.86 0.06 324); }
+    .pool-bar .actual { background: var(--foreground); width: 3px; top: -4px; bottom: -4px; border-radius: 2px; }
+    .pool-tiers { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 14px; }
+    .pool-tiers ul { margin: 10px 0 0; padding: 0; list-style: none; font-size: 14px; }
+    .pool-tiers li { padding: 4px 0; overflow-wrap: anywhere; }
+    .pool-tiers li.out { color: var(--fg-2); }
+    .pool-tag { display: inline-block; font-size: 13px; padding: 2px 8px; border-radius: var(--radius-full); background: var(--muted); }
+    .pool-tag.ok { background: var(--success-bg); color: var(--success-fg); }
+    .pool-tag.warn { background: var(--warn-bg); color: var(--warn-fg); }
+    .pool-tag.bad { color: var(--destructive); border: 1px solid currentColor; background: none; }
+    .pool-map { overflow-x: auto; }
+    .pool-map svg { display: block; }
+    .pool-map text { font: 13px var(--font-sans); fill: var(--foreground); }
+    .pool-map .sub { fill: var(--muted-foreground); }
+    .pool-map g[tabindex] { cursor: pointer; }
+    .pool-map g[tabindex]:focus-visible rect { stroke: var(--primary); stroke-width: 3; }
+    .pool-detail { border-top: 1px solid var(--border); margin-top: 14px; padding-top: 14px; }
+    .pool-detail textarea { width: 100%; min-height: 84px; font: 14px/1.5 var(--font-sans); padding: 10px; border: 1px solid var(--input); border-radius: var(--radius-md); background: var(--bg-2); color: inherit; }
+    .pool-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
+    .pool-actions button { min-height: 40px; }
+    .pool-dec { padding: 12px 0; border-top: 1px solid var(--border); display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px 18px; }
+    .pool-dec:first-of-type { border-top: 0; }
+    .pool-dec h3 { grid-column: 1 / -1; margin: 0; font-size: 15px; }
+    .pool-dec small { display: block; color: var(--fg-2); font-size: 13px; }
+    @media (max-width: 760px) {
+      .pool-top, .pool-dec { grid-template-columns: minmax(0, 1fr); }
+      .pool-row { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+    }
+</style>
 </head>
 <body>
   <header data-screen-label="Header">
@@ -467,6 +507,7 @@
   </header>
   <nav class="tabs" id="tabs">
     <button type="button" class="tab" data-tab="roadmap"><i class="ri-flag-line"></i>Roadmap</button>
+    <button type="button" class="tab" data-tab="budget" id="tab-btn-budget" hidden><i class="ri-coins-line"></i>Budget</button>
     <button type="button" class="tab" data-tab="backlog"><i class="ri-stack-line"></i>Backlog</button>
     <button type="button" class="tab" data-tab="wiki"><i class="ri-book-2-line"></i>Docs / wiki</button>
     <button type="button" class="tab" data-tab="settings"><i class="ri-settings-3-line"></i>Harness</button>
@@ -476,6 +517,21 @@
       <section>
         <div class="roadmap" id="roadmap"></div>
       </section>
+    </div>
+    <div class="tab-panel" id="tab-budget" data-screen-label="Budget">
+      <section>
+        <p id="pool-goal"></p>
+        <div class="pool-top">
+          <div class="pool-card" id="pool-sum"></div>
+          <div class="pool-card"><h2>Credit pool</h2><div id="pool-platforms"></div></div>
+        </div>
+      </section>
+      <section><h2>What each budget delivers</h2><div class="pool-tiers" id="pool-tiers"></div></section>
+      <section><h2>Routes</h2>
+        <div class="pool-card"><div class="pool-map" id="pool-map"></div><div class="pool-detail" id="pool-detail"></div></div>
+      </section>
+      <section><h2>Decisions and results</h2><div class="pool-card" id="pool-decisions"></div></section>
+      <section><h2>Estimate and spend by task</h2><div class="pool-card" id="pool-tasks"></div></section>
     </div>
     <div class="tab-panel" id="tab-backlog" data-screen-label="Backlog">
       <section>
@@ -1468,6 +1524,115 @@
       }));
     }
 
+    // ---- Budget tab: rendered only by credit_pool.py, which embeds BOARD_DATA.pool ----
+    function renderPool() {
+      const P = BOARD_DATA.pool;
+      if (!P) return;
+      const $ = id => document.getElementById(id);
+      const num = v => v == null ? "?" : String(Math.round(v * 10) / 10);
+      const time = t => t ? new Date(t * 1000).toLocaleString([], { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "";
+      const tag = (text, cls) => `<span class="pool-tag ${cls || ""}">${esc(text)}</span>`;
+      const STATE = { pass: ["✓ passed", "ok"], partial: ["◐ partly verified", "warn"], fail: ["✕ failed", "bad"] };
+      const tasks = P.plan.tasks || [], byTask = Object.fromEntries(tasks.map(t => [t.id, t]));
+      $("tab-btn-budget").hidden = false;
+      $("pool-goal").textContent = `${P.plan.title}: ${P.plan.goal}`;
+
+      // summary
+      const passed = new Set(P.nodes.filter(n => n.status === "pass").map(n => n.task));
+      const must = tasks.filter(t => t.mvp), spent = {};
+      P.nodes.forEach(n => Object.entries(n.cost || {}).forEach(([k, v]) => { if (v != null) spent[k] = (spent[k] || 0) + v; }));
+      const ratios = P.nodes.map(n => { const t = byTask[n.task], c = t && (n.cost || {})[t.platform]; return c == null || !t.credits[0] ? null : c / t.credits[0]; }).filter(x => x != null).sort((a, b) => a - b);
+      const mid = ratios.length ? ratios[Math.floor(ratios.length / 2)] : null;
+      const checked = P.nodes.filter(n => n.checked_by && n.checked_by !== n.by).length;
+      $("pool-sum").innerHTML = `<h2>First delivery</h2><div class="pool-big">${must.filter(t => passed.has(t.id)).length} of ${must.length}</div>
+        <p class="pool-note">must-have tasks passed</p>${P.forecast.platforms.map(f => `<p>${tag(...({ fits: ["✓ credits cover the rest", "ok"], tight: ["◐ credits are tight", "warn"], short: ["✕ not enough credits now", "bad"], unknown: ["? no reading", "warn"] })[f.state])} <small>${esc(f.platform)}: needs ${num(f.likely)}–${num(f.high)}, ${num(f.have)} free after reserve${f.state === "short" && f.reset ? ", resets " + esc(time(f.reset)) : ""}</small></p>`).join("")}<p>${esc(P.plan.mvp || "")}</p>
+        <p class="pool-note">Spent: ${esc(Object.entries(spent).map(([k, v]) => `${k} ${num(v)}`).join(", ") || "nothing recorded")} credits</p>
+        <p class="pool-note">Actual vs P50 estimate: ${mid == null ? "no data yet" : num(mid) + "× (median)"}</p>
+        <p class="pool-note">Checked by another platform: ${checked} of ${P.nodes.length} nodes</p>`;
+
+      // pool
+      $("pool-platforms").innerHTML = P.pool.map(c => {
+        const v = c.cal && c.cal.usd_per_credit;
+        return `<div class="pool-row"><strong>${esc(c.platform)}</strong>
+          <div><div class="pool-bar" role="img" aria-label="${num(c.used)}% of the 5-hour window used"><i class="used" style="left:0;width:${Math.min(100, c.used)}%"></i></div>
+          <small>5h window ${num(c.used)}% used; week ${c.weekly == null ? "unknown" : num(c.weekly) + "% used"}${c.weekly_left_credits != null ? `, about ${num(c.weekly_left_credits / 100)} windows left` : ""}</small></div>
+          <div><strong>${num(c.available)} credits free</strong><small>${c.reset ? "resets " + esc(time(c.reset)) : "window starts on next use"}</small>
+          ${v ? `<small title="${esc(c.cal.note)}">full window ≈ $${Math.round(v[0] * 100)}–${Math.round(v[1] * 100)} at API prices</small>` : ""}</div></div>`;
+      }).join("") + `<p class="pool-note">1 credit = 1% of that platform's 5-hour window. Credits on different platforms are not interchangeable. Read ${esc(P.pool.map(c => `${c.platform} ${time(c.at)}`).join(", "))}.</p>`;
+
+      // tiers
+      $("pool-tiers").innerHTML = P.tiers.map(t => `<div class="pool-card"><strong class="pool-big" style="font-size:28px">${num(t.hours)} h</strong> ${t.mvp ? tag("✓ first delivery fits", "ok") : tag("first delivery does not fit", "warn")}
+        <p class="pool-note">Up to ${esc(Object.entries(t.credits).map(([k, v]) => `${k} ${num(v)}`).join(", ") || "0")} credits, about ${t.minutes} min from now</p>
+        <ul>${t.tasks.map(x => `<li>✓ ${esc(byTask[x.id].title)}</li>`).join("")}${t.left_out.map(x => `<li class="out">– ${esc(byTask[x.id].title)}<br><small>${esc(x.why)}</small></li>`).join("")}</ul></div>`).join("");
+
+      // routes: one lane per branch, one column per step
+      const CW = 208, RH = 92, BW = 180, BH = 62, pos = {}, lanes = P.branches.map(b => b.id);
+      let svg = "", width = CW;
+      const clip = (s, n) => [...s].reduce((o, ch) => { const w = ch.charCodeAt(0) > 255 ? 2 : 1; return o.w + w > n ? { ...o, cut: true, w: n } : o.cut ? o : { t: o.t + ch, w: o.w + w }; }, { t: "", w: 0 });
+      const label = s => { const c = clip(s, 23); return c.cut ? c.t + "…" : c.t; };
+      const link = (a, b) => `<path d="M${a.x + BW} ${a.y + BH / 2} C${a.x + BW + 16} ${a.y + BH / 2} ${b.x - 16} ${b.y + BH / 2} ${b.x} ${b.y + BH / 2}" fill="none" stroke="var(--fg-3)" stroke-width="2"/>`;
+      P.nodes.forEach(n => {
+        const up = pos[n.parent], p = pos[n.id] = { x: up ? up.x + CW : 4, y: 26 + lanes.indexOf(n.branch) * RH };
+        width = Math.max(width, p.x + CW);
+        if (up) svg += link(up, p);
+      });
+      const main = P.nodes.filter(n => n.branch === "main");
+      let last = main.length ? pos[main[main.length - 1].id] : null;
+      const todo = tasks.filter(t => !P.nodes.some(n => n.task === t.id && n.status === "pass"));
+      todo.forEach((t, i) => {
+        const p = { x: last ? last.x + CW : 4, y: 26 };
+        if (last) svg += link(last, p);
+        const open = P.open.some(o => o.task === t.id);
+        svg += `<g><title>${esc(t.title)}</title><rect x="${p.x}" y="${p.y}" width="${BW}" height="${BH}" rx="8" fill="none" stroke="var(--fg-3)" stroke-width="1.5" stroke-dasharray="${open ? "0" : "5 4"}"/><text x="${p.x + 10}" y="${p.y + 25}">${esc(label(t.title))}</text><text class="sub" x="${p.x + 10}" y="${p.y + 46}">${open ? "running" : "planned"} · ${esc(t.platform)}</text></g>`;
+        last = p; width = Math.max(width, p.x + CW);
+      });
+      P.nodes.forEach(n => {
+        const p = pos[n.id], c = Object.values(n.cost || {}).filter(v => v != null).reduce((a, b) => a + b, 0);
+        svg += `<g tabindex="0" role="button" data-node="${esc(n.id)}" aria-label="${esc(n.id + " " + n.title)}"><title>${esc(n.title)}</title><rect x="${p.x}" y="${p.y}" width="${BW}" height="${BH}" rx="8" fill="var(--card)" stroke="${n.status === "fail" ? "var(--destructive)" : "var(--primary)"}" stroke-width="1.5"/><text x="${p.x + 10}" y="${p.y + 25}">${esc(label(n.title))}</text><text class="sub" x="${p.x + 10}" y="${p.y + 46}">${esc(STATE[n.status][0].slice(0, 1))} ${esc(n.id)} · ${num(c)} credits</text></g>`;
+      });
+      P.branches.forEach((b, i) => { svg += `<text class="sub" x="4" y="${18 + i * RH}">${esc(b.title)}${b.status === "active" ? "" : ` (${esc(b.status)})`}</text>`; });
+      $("pool-map").innerHTML = `<svg width="${width}" height="${30 + lanes.length * RH}" role="group" aria-label="Route map">${svg}</svg>`;
+
+      function detail(id) {
+        const n = P.nodes.find(x => x.id === id);
+        if (!n) { $("pool-detail").innerHTML = `<p class="pool-note">No finished nodes yet. Each accepted task becomes a node you can return to.</p>`; return; }
+        const cost = Object.entries(n.cost || {}).map(([k, v]) => `${k} ${num(v)}`).join(", ") || "unknown";
+        const metrics = Object.entries(n.metrics || {}).map(([k, v]) => `${k}: ${v}`).join(", ");
+        $("pool-detail").innerHTML = `<h3>${esc(n.id)} ${esc(n.title)}</h3> ${tag(...STATE[n.status])}
+          <p>${esc(n.evidence)}</p><p class="pool-note">Cost: ${esc(cost)} credits${n.approx ? " (approximate)" : ""}, ${num(n.minutes)} min. By ${esc(n.by)}${n.checked_by ? `, checked by ${esc(n.checked_by)}` : ", not independently checked"}.${metrics ? " " + esc(metrics) + "." : ""} ${n.snapshot ? "Files can be restored." : "No snapshot: files cannot be restored."}</p>
+          <div class="pool-actions"><button type="button" data-ask="fork">Try another route from here</button><button type="button" data-ask="parallel">Explore routes in parallel</button><button type="button" data-ask="why">Question this result</button></div>
+          <label for="pool-prompt" class="pool-note">Edit, then paste to your agent. Nothing runs from this page.</label>
+          <textarea id="pool-prompt"></textarea><div class="pool-actions"><button type="button" id="pool-copy"><i class="ri-file-copy-line"></i>Copy</button></div>`;
+        const text = {
+          fork: `/project-meta budget: from node ${n.id} (${n.title}), open a new route. Idea: … Judge both routes on (fix this first): … Stop after … credits. Keep the current route untouched.`,
+          parallel: `/project-meta budget: from node ${n.id} (${n.title}), explore 2 routes in parallel. Route A: … Route B: … Same metric: … Each stops after … credits. Then recommend one before spending more.`,
+          why: `/project-meta budget: re-check node ${n.id} (${n.title}) on a different platform than ${n.by}. Report what the evidence does not cover.`
+        };
+        const box = $("pool-prompt"); box.value = text.fork;
+        $("pool-detail").querySelectorAll("[data-ask]").forEach(b => b.addEventListener("click", () => { box.value = text[b.dataset.ask]; box.focus(); }));
+        $("pool-copy").addEventListener("click", e => copyText(box.value, e.currentTarget));
+      }
+      $("pool-map").querySelectorAll("[data-node]").forEach(g => {
+        g.addEventListener("click", () => detail(g.dataset.node));
+        g.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); detail(g.dataset.node); } });
+      });
+      detail(P.nodes.length ? P.nodes[P.nodes.length - 1].id : null);
+
+      // decisions
+      const V = { better: ["better than expected", "ok"], "as-expected": ["as expected", "ok"], worse: ["worse than expected", "bad"] };
+      $("pool-decisions").innerHTML = P.decisions.map(d => `<div class="pool-dec"><h3>${esc(d.question)} ${d.chosen ? "" : tag("needs your decision", "warn")}</h3>
+        <div><small>${d.chosen ? "Chosen by " + esc(d.by) : "Options"}</small>${esc(d.chosen || d.options.join(" / "))}${d.chosen ? `<small>Also considered: ${esc(d.options.filter(o => o !== d.chosen).join(", ") || "none")}</small>` : ""}</div>
+        <div><small>Expected</small>${esc(d.expect)}</div><div><small>Result</small>${d.actual ? esc(d.actual) + " " + tag(...V[d.verdict]) : "not known yet"}</div></div>`).join("") || `<p class="pool-note">No decisions recorded yet.</p>`;
+
+      // tasks
+      const top = Math.max(1, ...tasks.map(t => t.credits[1]), ...P.nodes.map(n => (n.cost || {})[(byTask[n.task] || {}).platform] || 0));
+      $("pool-tasks").innerHTML = tasks.map(t => {
+        const n = [...P.nodes].reverse().find(x => x.task === t.id), a = n && (n.cost || {})[t.platform];
+        return `<div class="pool-row"><span>${esc(t.platform)}</span><div>${esc(t.title)}<div class="pool-bar" role="img" aria-label="estimate ${t.credits[0]} to ${t.credits[1]}${a != null ? ", actual " + num(a) : ""}"><i class="range" style="left:${t.credits[0] / top * 100}%;width:${Math.max(1, (t.credits[1] - t.credits[0]) / top * 100)}%"></i>${a != null ? `<i class="actual" style="left:min(${a / top * 100}%, calc(100% - 3px))"></i>` : ""}</div></div>
+          <div>${a != null ? `<strong>${num(a)} spent</strong>` : P.open.some(o => o.task === t.id) ? "running" : n ? "spend unknown" : "not started"}<small>estimate ${t.credits[0]}–${t.credits[1]}${t.basis === "guess" ? ", a guess" : ""}</small></div></div>`;
+      }).join("") + `<p class="pool-note">Band: P50 to P80 estimate. Black line: actual spend.</p>`;
+    }
+
     function render() {
       document.getElementById("meta").textContent = `Generated ${BOARD_DATA.generated_at} from ${BOARD_DATA.source_reference}`;
       document.getElementById("footer").textContent = `Store: ${BOARD_DATA.store.items} · ${BOARD_DATA.store.roadmap}`;
@@ -1479,6 +1644,7 @@
       bindEditControls();
       renderDocs();
       renderSettings();
+      renderPool();
     }
 
     document.getElementById("save-items").addEventListener("click", () => {
@@ -1503,7 +1669,7 @@
     render();
 
     // ---- Tab navigation (each section on its own page) ----
-    const TABS = ["roadmap", "backlog", "wiki", "settings"];
+    const TABS = ["roadmap", ...(BOARD_DATA.pool ? ["budget"] : []), "backlog", "wiki", "settings"];
     function showTab(name) {
       if (!TABS.includes(name)) name = "roadmap";
       TABS.forEach(t => {
@@ -1517,7 +1683,7 @@
       showTab(b.dataset.tab);
       window.scrollTo({ top: 0, behavior: "auto" });
     }));
-    showTab((() => { try { return localStorage.getItem("pb-tab"); } catch (e) { return null; } })() || "roadmap");
+    showTab((() => { try { return localStorage.getItem("pb-tab"); } catch (e) { return null; } })() || (BOARD_DATA.pool ? "budget" : "roadmap"));
   </script>
 </body>
 </html>
