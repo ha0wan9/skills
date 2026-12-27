@@ -305,10 +305,24 @@ def current(s, platform, now=None):
             'weekly_left_credits': wk_left}
 
 
+def share_of(lo, hi, me, others):
+    """My part of what was burned from lo to hi: even burn over time, split among the tasks then running."""
+    spans = [me] + list(others)
+    cuts = sorted({lo, hi} | {x for sp in spans for x in sp if lo < x < hi})
+    mine = busy = 0.0
+    for x, y in zip(cuts, cuts[1:]):
+        on = [sp[0] <= x and y <= sp[1] for sp in spans]
+        if any(on):
+            busy += y - x
+        if on[0]:
+            mine += (y - x) / sum(on)
+    return mine / busy if busy else 1.0
+
+
 def spent_between(readings, t0, t1, others=()):
     """Credits burned between two times. Adds up rises, and restarts the count when the window resets.
 
-    `others` are (start, end) of tasks on the same platform; what was burned while they ran is split evenly."""
+    `others` are (start, end) of the other tasks on the same platform."""
     before = [r for r in readings if r['at'] <= t0]
     seq = before[-1:] + [r for r in readings if t0 < r['at'] <= t1]
     if len(seq) < 2:
@@ -317,13 +331,12 @@ def spent_between(readings, t0, t1, others=()):
     for a, b in zip(seq, seq[1:]):
         crossed = a.get('reset') and (b['at'] >= a['reset'] or
                                       (b.get('reset') and abs(b['reset'] - a['reset']) > SAME_WINDOW))
-        mid = (max(a['at'], t0) + b['at']) / 2
-        share = 1.0 + sum(x <= mid < y for x, y in others)
+        share = share_of(a['at'], b['at'], (t0, t1), others)
         if crossed:
-            total += b['used'] / share
+            total += b['used'] * share
             approx = True  # whatever was burned just before the reset is not visible
         else:
-            total += max(0, b['used'] - a['used']) / share
+            total += max(0, b['used'] - a['used']) * share
     return round(total, 1), approx
 
 
@@ -662,8 +675,10 @@ def c_done(a):
             began[e['task']] = e['at']
         elif e['kind'] == 'node' and e['task'] in began:
             spans.append((e['task'], began.pop(e['task']), e['at']))
-    overlap = [(i, x, y) for i, x, y in spans + [(i, x, now) for i, x in began.items()] if i != a.task and y > st['at']]
-    spans = [(x, y) for i, x, y in overlap if on.get(i) == task['platform']]
+    spans = [x for x in spans + [(i, x, now) for i, x in began.items()] if x[1] != st['at']]
+    overlap = [i for i, x, y in spans if y > st['at']]
+    shared = any(on.get(i) == task['platform'] for i in overlap)
+    spans = [(x, y) for i, x, y in spans if on.get(i) == task['platform']]
     cost, approx = {}, False
     for p, rs in s['readings'].items():
         c, ap = spent_between(rs, st['at'], now, spans if p == task['platform'] else ())
@@ -676,11 +691,11 @@ def c_done(a):
     run, usage = runs[-1] if runs else {}, collections.Counter()
     for e in runs:  # retries are part of what the task cost
         usage.update({k: v for k, v in (e.get('usage') or {}).items() if v})
-    append(root, 'node', id=nid, model=a.model or run.get('model') or task.get('model'), usage=dict(usage) or None, agent=run.get('agent'),
+    append(root, 'node', at=now, id=nid, model=a.model or run.get('model') or task.get('model'), usage=dict(usage) or None, agent=run.get('agent'),
            size=task.get('size'), difficulty=task.get('difficulty'), estimate=task['credits'], cause=a.cause, parent=head(s, st['branch']), branch=st['branch'], task=a.task, title=a.title or task['title'],
-           status=a.status, evidence=a.evidence, metrics=metrics, cost=cost, approx=approx or bool(spans),
+           status=a.status, evidence=a.evidence, metrics=metrics, cost=cost, approx=approx or shared,
            minutes=round((now - st['at']) / 60, 1), snapshot=snap, by=a.by or task['platform'], checked_by=a.checked_by)
-    print('%s %s %s cost %s%s' % (nid, a.task, a.status, cost, ' (approximate)' if approx or spans else ''))
+    print('%s %s %s cost %s%s' % (nid, a.task, a.status, cost, ' (approximate)' if approx or shared else ''))
     c = cost.get(task['platform'])
     if c is None:
         print('cost unknown: no %s reading on both sides of this task' % task['platform'])
