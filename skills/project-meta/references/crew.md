@@ -31,6 +31,9 @@ Start a new session at a natural break when `brief` or `done` advises it. Record
 In the new session, `crew.py lead <host>` prints where things stand. After an hour's pause the cache is gone
 and the whole context is stored again, so a new session is cheaper than returning to a long one.
 
+`brief` and `done` show spend by job: lead, build, scout, check. If the lead takes more than about 40%, hand over
+more and start fresh sessions earlier. That figure is a starting target, not a measured optimum.
+
 Check with scripts first. Use a model review once per risky change, on the diff only, and turn its findings into
 checks. Lead spend is shown separately at API prices because the lead's work already contributes to task costs.
 
@@ -41,10 +44,19 @@ session, so it remembers the project. A long session rereads its whole history a
 tasks `run` starts a new one that begins from the notes. Every report ends with notes for next time, which are
 appended to that file (newest 40 lines kept). Prune the file when it goes stale.
 
+Notes are passed on as hints, not rules. METR saw a rule against escalating to humans
+[spread between agent teams](https://metr.org/blog/2026-12-22-anthropic-alignment-assessment/), so only the user
+sets lasting rules: when an agent proposes one, ask. Reports also carry "Open points": what is unfinished, worked
+around or unchecked. `run` prints them and warns when the section is missing. Settle them, or pass them to the user,
+before `done`.
+
 If a provider's safety filter stops a run, `run` keeps what the agent said so far. Do not reword the request to
 get past it: give that part to another platform or check it yourself.
 
-Hire by standing role (for example implementer, reviewer), not per task. Two or three is usually enough.
+Hire by standing role, not per task, and give each a `--job`: `build` (implements), `scout` (reads large files and
+sources, answers in a page) or `check` (reviews on another platform than the author). Two or three is usually enough.
+To label an agent hired before, `retire` it and `hire` the same name again; its notes and task count stay, and its
+first label also covers its earlier unlabelled runs. A later change of job applies from then on.
 Runs are read-only unless `--write`; give writers their own folder with `--dir`. A git worktree keeps its data in
 the main repo, and an agent's sandbox may not be able to read that: if git fails there, use a separate clone
 (`git clone <repo> <folder>`) and bring the commit back with `git fetch <folder>`.

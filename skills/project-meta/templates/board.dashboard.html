@@ -1574,7 +1574,7 @@
         const cell = v => v ? `${num(v[0])}–${num(v[1])}` : "?";
         const table = (head, rows) => `<div class="pool-map"><table class="pool-table"><thead><tr>${head.map(h => `<th scope="col">${esc(h)}</th>`).join("")}</tr></thead><tbody>${rows.map(r => `<tr>${r.map(c => `<td>${c}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
         $("pool-crew").innerHTML = `<p><strong>Lead: ${esc(C.lead ? C.lead.host : "not chosen")}</strong>${C.lead ? ` <small>since ${esc(time(C.lead.at))}</small>` : ""}</p>`
-          + (C.lead_usage ? `<p>${esc(C.lead_usage.summary)}${C.lead_usage.split ? `<br><small>${esc(C.lead_usage.split)}</small>` : ""}</p>` : "")
+          + (C.lead_usage ? `<p>${esc(C.lead_usage.summary)}${[C.lead_usage.split, C.lead_usage.jobs].filter(Boolean).map(x => `<br><small>${esc(x)}</small>`).join("")}</p>` : "")
           + (C.lead_usage?.advice ? `<p>${tag(C.lead_usage.advice, "warn")}</p>` : "")
           + (live.length ? table(["Agent", "Role", "Model", "Tasks"], live.map(a => [`<strong>${esc(a.id)}</strong>`, esc(a.role), `<span class="id">${esc(a.model)}</span>`, a.tasks])) : `<p class="pool-note">No standing agents yet.</p>`)
           + `<h3>Used in the last 30 days</h3>` + table(["Model", "Calls", "Tokens", "From cache", "At API prices"], C.usage.map(u => [`<span class="id">${esc(u.model)}</span>`, u.calls, num(u.tokens / 1e6) + "M", Math.round(100 * u.cached / u.tokens) + "%", u.usd == null ? "no listed price" : `$${u.usd.toFixed(2)} (${Math.round(100 * u.usd / spend)}%)`]))

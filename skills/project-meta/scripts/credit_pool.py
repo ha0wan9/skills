@@ -569,13 +569,16 @@ def snapshot(src, root, nid):
         walk = os.walk(src)
     for d, dirs, names in walk:
         dirs[:] = [x for x in dirs if x not in SKIP_DIRS and not (x == 'pool' and os.path.basename(d) == '.harness')]
+        skipped += [os.path.relpath(os.path.join(d, x), src) for x in dirs if os.path.islink(os.path.join(d, x))]  # walk does not enter these
         for n in names:
             p = os.path.join(d, n)
             name = os.path.relpath(p, src).replace(os.sep, '/')
             if os.path.islink(p) or (name not in tracked and any(fnmatch.fnmatch(n.lower(), g) for g in SKIP_FILES)):
                 skipped.append(os.path.relpath(p, src))
                 continue
-            if not os.path.isfile(p):  # broken link
+            if not os.path.isfile(p):
+                if os.path.isdir(p):  # git lists a submodule or nested repo as one entry
+                    skipped.append(os.path.relpath(p, src))
                 continue
             size += os.path.getsize(p)
             files.append(p)
@@ -588,7 +591,7 @@ def snapshot(src, root, nid):
         for p in files:
             z.write(p, os.path.relpath(p, src))
     if skipped:
-        print('not in snapshot (links, or may hold secrets): ' + ', '.join(skipped[:8]))
+        print('not in snapshot (links, nested repos, or may hold secrets): ' + ', '.join(skipped[:8]))
     return {'type': 'zip', 'ref': rel, 'skipped': skipped}
 
 
