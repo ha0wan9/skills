@@ -21,6 +21,7 @@ import os
 import re
 import sys
 import tempfile
+import time
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -110,13 +111,23 @@ def write_json_atomic(path: Path, data: dict[str, Any]) -> None:
     write_text_atomic(path, json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True) + "\n")
 
 
+def _replace(src: Any, dst: Any) -> None:
+    # Windows refuses the swap while a virus scanner or indexer briefly holds the file.
+    for wait in (0.05, 0.1, 0.2, 0.4, 0.8):
+        try:
+            return os.replace(src, dst)
+        except PermissionError:
+            time.sleep(wait)
+    os.replace(src, dst)
+
+
 def write_text_atomic(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:  # hashes must match on Windows
             f.write(text)
-        os.replace(tmp, path)
+        _replace(tmp, path)
     finally:
         with contextlib.suppress(FileNotFoundError):
             os.unlink(tmp)
@@ -172,7 +183,7 @@ def board_lock(root: Path) -> Iterator[None]:
         except FileExistsError as exc2:
             raise SystemExit(f"board store is locked: {lock}") from exc2
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:  # hashes must match on Windows
             f.write(f"pid={os.getpid()} utc={utc_now()}\n")
         yield
     finally:
@@ -823,7 +834,7 @@ def linear_body(row: dict[str, Any], root: Path) -> str:
         str(row.get("acceptance_shape") or "").strip() or "(not specified)",
         "",
         f"Repo backlink: {backlink}",
-        f"Canonical store: {paths(root)['items'].relative_to(root)}",
+        f"Canonical store: {paths(root)['items'].relative_to(root).as_posix()}",
         f"Status: {row.get('status', '')}",
         f"Version: {row.get('version') or '-'}",
     ]
@@ -1053,7 +1064,7 @@ def collect_docs(root: Path) -> list[dict[str, Any]]:
             {
                 "slug": _slug(stem),
                 "title": _doc_title(text, path.stem),
-                "path": str(path.relative_to(root)),
+                "path": path.relative_to(root).as_posix(),
                 "html": body,
                 "headings": headings,
             }
@@ -1190,7 +1201,7 @@ def collect_harness(root: Path) -> dict[str, Any]:
 
     def rel(p: Path) -> str:
         try:
-            return str(p.relative_to(root))
+            return p.relative_to(root).as_posix()
         except ValueError:
             return str(p)
 
@@ -1314,10 +1325,10 @@ def dashboard_data(root: Path) -> dict[str, Any]:
         "generated_at": utc_now(),
         "source_reference": "docs/backlog/project-board-system.md",
         "store": {
-            "items": str(p["items"].relative_to(root)),
-            "roadmap": str(p["roadmap"].relative_to(root)),
-            "inbox": str(p["inbox"].relative_to(root)),
-            "dashboard": str(p["dashboard"].relative_to(root)),
+            "items": p["items"].relative_to(root).as_posix(),
+            "roadmap": p["roadmap"].relative_to(root).as_posix(),
+            "inbox": p["inbox"].relative_to(root).as_posix(),
+            "dashboard": p["dashboard"].relative_to(root).as_posix(),
         },
         "counts": counts,
         "items": rows,
@@ -1327,12 +1338,9 @@ def dashboard_data(root: Path) -> dict[str, Any]:
     }
 
 
-def render_dashboard(root: Path, template: Path) -> None:
-    init_store(root)
-    p = paths(root)
+def fill_template(template: Path, data: dict[str, Any]) -> str:
     if not template.exists():
         raise SystemExit(f"dashboard template not found: {template}")
-    data = dashboard_data(root)
     # Embedded inside a <script> block. json.dumps does NOT escape '<', so a value
     # containing '</script>' (or '<!--') would close the tag early — corrupting the
     # dashboard and enabling stored XSS once arbitrary content (DASH-02/DASH-25) is fed
@@ -1347,8 +1355,13 @@ def render_dashboard(root: Path, template: Path) -> None:
     template_text = template.read_text(encoding="utf-8")
     if "__BOARD_DATA_JSON__" not in template_text:
         raise SystemExit(f"dashboard template missing __BOARD_DATA_JSON__ marker: {template}")
-    rendered = template_text.replace("__BOARD_DATA_JSON__", payload)
-    write_text_atomic(p["dashboard"], rendered)
+    return template_text.replace("__BOARD_DATA_JSON__", payload)
+
+
+def render_dashboard(root: Path, template: Path) -> None:
+    init_store(root)
+    p = paths(root)
+    write_text_atomic(p["dashboard"], fill_template(template, dashboard_data(root)))
     print(f"rendered {p['dashboard']}")
 
 

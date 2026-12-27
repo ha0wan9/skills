@@ -1,0 +1,83 @@
+{
+  "checked": "2026-12-27",
+  "columns": [
+    "input",
+    "cached_input",
+    "output",
+    "cache_write_5m",
+    "cache_write_1h"
+  ],
+  "models": {
+    "claude-fable-5-2": [8, 0.2, 40, 10, 16],
+    "claude-opus-5-6": [4, 0.2, 20, 5, 8],
+    "claude-opus-5-5": [4, 0.2, 20, 5, 8],
+    "claude-sonnet-5-6": [2, 0.1, 10, 2.5, 4],
+    "claude-sonnet-5-5": [2, 0.1, 10, 2.5, 4],
+    "claude-haiku-5-5": [0.1, 0.01, 0.5, 0.125, 0.2],
+    "gpt-6.3-astra": [8, 0.4, 40, 0, 0],
+    "gpt-6.2-sol": [2, 0.1, 10, 0, 0]
+  },
+  "unit": "USD per million tokens",
+  "sources": [
+    "https://platform.claude.com/docs/en/about-claude/pricing",
+    "https://learn.chatgpt.com/docs/pricing"
+  ],
+  "profiles": {
+    "claude-haiku-5-5": {
+      "platform": "claude",
+      "tier": 1
+    },
+    "claude-sonnet-5-6": {
+      "platform": "claude",
+      "tier": 2
+    },
+    "gpt-6.2-sol": {
+      "platform": "codex",
+      "tier": 2
+    },
+    "claude-opus-5-6": {
+      "platform": "claude",
+      "tier": 3
+    },
+    "gpt-6.3-astra": {
+      "platform": "codex",
+      "tier": 3
+    },
+    "claude-fable-5-2": {
+      "platform": "claude",
+      "tier": 4
+    }
+  },
+  "tiers": "1 utility, 2 fleet (default), 3 escalation, 4 conductor; set by price and role, see multi-agent-protocols.md",
+  "benchmarks": {
+    "source": "Artificial Analysis Coding Agent Index v2.1",
+    "effort": "max",
+    "read": "2026-12-27",
+    "claude-opus-5-6": {
+      "score": 60,
+      "usd_per_task": 10.92,
+      "minutes": 66
+    },
+    "gpt-6.3-astra": {
+      "score": 55,
+      "usd_per_task": 6.2,
+      "minutes": 22.7
+    }
+  },
+  "sizes": {
+    "S": "one place, known fix, one check",
+    "M": "several files or some investigation, tests to run",
+    "L": "a feature or many files, repeated test cycles"
+  },
+  "prior_tokens": {
+    "S": 400000,
+    "M": 1700000,
+    "L": 5000000
+  },
+  "prior_note": "M is the 1.7M tokens per task Artificial Analysis reported for Opus 4.7 in Claude Code; S and L are guesses around it",
+  "typical_mix": {
+    "input": 0.04,
+    "cached": 0.95,
+    "output": 0.01
+  }
+}

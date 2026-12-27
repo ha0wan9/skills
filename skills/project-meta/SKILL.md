@@ -1,7 +1,7 @@
 ---
 name: project-meta
-description: "Bootstrap, audit, and evolve a repository agent-work harness via /project-meta commands — /project-meta init, status, validate, deliver, audit. Manages canonical memory (AGENTS.md), local USER.md preference presets, and an existing agent-facing documentation framework with user-facing delivery; instantiates canonical templates; sets trigger policy and behavior guardrails; coordinates multi-agent dispatch with pre-commit delivery; handles mirror sync, multi-host manifests, phase-lock gates, and skill-critic pressure-testing; promotes validated lessons into durable knowledge. Use when starting work in a repo, repairing repo memory, improving agent instructions, coordinating project work, authoring or auditing a skill, or turning validated lessons into durable harness updates."
-metadata: {version: 1.29.0, compat: [claude-code, codex], published: [claude-marketplace]}
+description: "Bootstrap, audit, and evolve a repository agent-work harness via /project-meta commands — /project-meta init, status, validate, deliver, audit, budget. Manages canonical memory (AGENTS.md), local USER.md preference presets, and an existing agent-facing documentation framework with user-facing delivery; instantiates canonical templates; sets trigger policy and behavior guardrails; coordinates multi-agent dispatch with pre-commit delivery; pools Claude, Codex and Antigravity 5-hour windows into one credit budget with 2h/3h/4h tiers, Claude or Codex as lead, persistent agents, model routing, usage estimates, rollback and parallel routes; handles mirror sync, multi-host manifests, phase-lock gates, and skill-critic pressure-testing; promotes validated lessons into durable knowledge. Use when starting work in a repo, repairing repo memory, improving agent instructions, coordinating or budgeting project work across agent platforms, authoring or auditing a skill, or making lessons durable."
+metadata: {version: 1.30.0, compat: [claude-code, codex], published: [claude-marketplace]}
 ---
 
 # Project Meta
@@ -15,7 +15,8 @@ This file is the router: trigger policy, arbitration, and routing summaries only
 
 Use this skill for any of these triggers:
 
-- Command: `/project-meta <command>` — `init`, `plan`, `roadmap`, `status`, `validate`, `deliver`, `audit`, `settings`.
+- Command: `/project-meta <command>` — `init`, `plan`, `roadmap`, `status`, `validate`, `deliver`, `audit`, `settings`, `budget`.
+- Budget: which host leads, standing agents, which model for a task, what fits in the current usage windows, how to split work across agent platforms, spend so far, or going back to an earlier node.
 - Bootstrap: entering a repo where agent instructions, memory, or read order matter.
 - Memory: creating, repairing, splitting, pruning, or syncing canonical memory files.
 - Harness: improving agent instructions, behavior guardrails, validation loops, or project operating rules.
@@ -49,6 +50,7 @@ Do not use the skill for ordinary implementation work that touches none of the a
 - Derive the **read-pattern**: default `minimal`; escalate to `context-mapping` only on design signals or cross-subsystem scope, stating the choice in the delivery ([execution-policy](references/execution-policy.md) "Read-Pattern Derivation").
 - **MUST use this skill when its trigger conditions match.** Invoke it before any non-trivial harness edit; a deliberate skip must be documented inline with the reason (AP-SKL-2 — soft "consider" language is the failure mode this replaces).
 - **MUST resolve trigger collisions explicitly** before acting. Default: the narrower skill wins; otherwise delegate to the peer with an explicit hand-off rather than duplicating procedure (AP-SKL-3; table below).
+- Brief agents with goal, allowed scope, acceptance check and credit cap. Leave the steps to them; add a step only after a recorded failure shows it is needed.
 - Treat repeated agent mistakes as missing harness — improve docs, routing, validation, or tooling, not just the output; keep the harness agent-legible.
 - **MUST dispatch via the multi-agent protocol when its conditions match** ([multi-agent-protocols](references/multi-agent-protocols.md)); editing recipes dispatch, read-only verbs never edit; escalate to a scripted engine only on opt-in/scope (AP-COORD-4).
 - **MUST converge gating audits — they are multi-round.** After BLOCKER/MAJOR fixes (audit itself stays read-only), re-audit the changed scope with fresh reviewer context until a round reports zero BLOCKER+MAJOR, cap 3 re-audit rounds; at the cap, do not ship — surface residuals. Record every round; `audit_ledger.py gate` enforces. Procedure: `recipes/audit.md`, per `references/loop-contract.md`.
@@ -68,7 +70,7 @@ When a request matches `project-meta` *and* a peer skill, state the resolution b
 | Package survey/research output as a target-repo artifact | **`project-meta`** | wraps the peer's output for delivery (provenance, mirrors, delivery) |
 | Schedule/classify/bulk-edit calendar events | **`calendar-crud-workflow`** | defer; init only if the work lives in a repo needing a harness |
 | Claude *or Codex* config profile, or the global config root (`~/.claude*`, `~/.codex*`) | **`global-meta`** | defer; `project-meta` owns repo memory, not user-level config dirs |
-| Orchestrate a milestone across agents: draft/review/cost/sign an **orchestration contract** | **`orchestration`** | defer the contract workflow; stays canonical for the cited dispatch canon; ad-hoc dispatch inside verbs only |
+| Orchestrate a milestone across agents: draft/review/cost/sign an **orchestration contract** | **`orchestration`** | defer the contract workflow; `budget` supplies the credit cap and actuals; stays canonical for the cited dispatch canon; ad-hoc dispatch inside verbs only |
 | Multi-agent orchestration *execution* — spawning, scripted workflows, effort tier | **the runtime engine** (user-gated) | owns *policy*, delegates *execution*; never re-implement the engine (AP-COORD-7) |
 | Intra-task software-engineering *method* (brainstorm→plan→TDD→review→verify) | **the methodology plugin** (external, not bindable) | defer intra-task process; own harness/skill authoring + cross-task governance; assume its bootstrap is mandatory — additive, never contradictory |
 
@@ -98,18 +100,11 @@ On `/project-meta <command>`, load exactly **one** recipe; it owns that verb's w
 | `audit` | read-only by default | [`recipes/audit.md`](recipes/audit.md) |
 | `settings` | editing (read-only view by default) | [`recipes/settings.md`](recipes/settings.md) |
 | `roadmap` | editing | [`recipes/roadmap.md`](recipes/roadmap.md) |
+| `budget` | editing | [`recipes/budget.md`](recipes/budget.md) |
 | `refine` | editing (`roadmap` sub-workflow; standalone ok) | [`recipes/refine.md`](recipes/refine.md) |
 | `mirror-linear` | editing (issue-tracker Track Loop sub-workflow) | [`recipes/mirror-linear.md`](recipes/mirror-linear.md) |
 
 Cross-cutting policy (route contract, reserved verbs, shared rules, footer contract) lives in [cli-command-patterns](references/cli-command-patterns.md).
-
-## Quick Workflow
-
-1. Bootstrap from canonical memory + shared docs (selective read).
-2. Classify: `/project-meta <verb>` → its recipe; otherwise → the matching reference below.
-3. Resolve arbitration if a peer could match; derive the read-pattern (Core Rules).
-4. Apply the single matching procedure; fix messy structure as you go (AP-MEM-1..3).
-5. Write back durable lessons only if they pass the *End Check*.
 
 ## When To Load References
 
@@ -138,6 +133,8 @@ Cross-cutting policy (route contract, reserved verbs, shared rules, footer contr
 | Deterministic parallel-branch landing; merge-tax diagnosis | [land-queue-integration](references/land-queue-integration.md), then `templates/land-queue.md` + `templates/land/land.sh`; `init --land-queue` / `settings enable` |
 | Codex-primary operating loop (durable threads, disk-backed memory, steering, check-ins) | [codex-operating-loop](references/codex-operating-loop.md), then `templates/codex-operating-loop.md` |
 | Project Board CRUD or board enforcement | [project-board-crud](references/project-board-crud.md) — `board.py` is the only writer; scaffold via `init --board` |
+| Credit pool: units, reading each platform, routing by cost, rollback vs parallel | [credit-pool](references/credit-pool.md); `scripts/credit_pool.py` |
+| Switch the lead between Claude and Codex, standing agents, model choice, usage estimates | [crew](references/crew.md); `scripts/crew.py` |
 | Mirror board rows to Linear | [linear-mirror](references/linear-mirror.md) + `recipes/mirror-linear.md`; push-only, interactive-only — never live-push headless |
 | Per-host manifests from canonical memory; mirror drift | [multi-host-manifests](references/multi-host-manifests.md); `scripts/render_host_manifests.py` (`--dry-run` previews) |
 | Pressure-test MUST-rules; design scenarios for a new MUST | [pressure-testing](references/pressure-testing.md); fixture `templates/pressure-test-scenarios.json`; run `scripts/pressure_test_skill.py` (enforcement: manual) |
@@ -152,7 +149,7 @@ End every invocation with:
 project-meta/<verb> done — <N> file(s) written, <N> file(s) read, memory updated: <yes|no>, delivery shown: <yes|no>
 ```
 
-Omit zero counts. Editing verbs (`init`, `plan`, `roadmap`, `refine`, `settings`, `mirror-linear`) additionally write `.harness/last-turn-meta.json` via `scripts/last_turn_meta.py` — machine-counterpart contract in [cli-command-patterns](references/cli-command-patterns.md).
+Omit zero counts. Editing verbs (`init`, `plan`, `roadmap`, `refine`, `settings`, `budget`, `mirror-linear`) additionally write `.harness/last-turn-meta.json` via `scripts/last_turn_meta.py` — machine-counterpart contract in [cli-command-patterns](references/cli-command-patterns.md).
 
 ## End Check
 

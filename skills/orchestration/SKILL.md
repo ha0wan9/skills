@@ -1,7 +1,7 @@
 ---
 name: orchestration
 description: "Turn a chosen roadmap milestone or build plan into a committed, reviewable orchestration contract — per task: model tier, parallelization, orchestrator effort, human-in-the-loop checkpoints, review level, and a non-predictive budget hint — then hand the signed contract to the runtime's scripted engine (Claude Code Workflow or Codex Agents-SDK), degrading to an Agent/Task subagent loop when no scripted engine is available. Owns orchestration policy, never the run engine: it builds no worker pool or run loop, and only calls the Workflow tool when you invoke it. Use when you want to orchestrate a milestone across multiple agents, draft or review an orchestration contract before a run, or estimate the model and token cost of a multi-agent run before committing."
-metadata: {version: 0.5.1, compat: [claude-code, codex], published: [claude-marketplace]}
+metadata: {version: 0.5.2, compat: [claude-code, codex], published: [claude-marketplace]}
 ---
 
 # Orchestration
@@ -95,7 +95,8 @@ project-meta is not installed. When both are present, **project-meta is canonica
   review, and signed. The signed contract is the gate.
 - **Checkpoints are synchronous.** A `human_checkpoint` or a BLOCKER review verdict stops forward
   dispatch under any backing — never batch BLOCKERs to end-of-run (AP-COORD-2).
-- **The budget hint is not a forecast** and does not drive the engine `budget`.
+- **The budget hint is not a forecast** and does not drive the engine `budget`. When the repo has a
+  credit pool (`/project-meta budget`), use its measured spend and remaining credits as the cap instead.
 - **Cross-runtime or floor.** Every contract is emittable on each declared runtime (Workflow / Codex
   Agents-SDK) or degrades to the Agent/Task subagent-loop floor — never an un-runnable contract.
 
