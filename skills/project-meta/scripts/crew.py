@@ -182,10 +182,11 @@ def lead_usage(evs):
     if not leads or not leads[-1].get('session'):
         return None
     R, logs, by_host = catalog()['models'], {}, collections.Counter()
-    calls, reread, stored, output, latest = 0, 0.0, 0.0, 0.0, None
+    calls, reread, stored, output, latest, partial = 0, 0.0, 0.0, 0.0, None, False
     for lead, next_lead in zip(leads, leads[1:] + [None]):
         session = lead.get('session')
         if not session:
+            partial = partial or next_lead['at'] > lead['at']  # nobody knows what was spent then
             continue
         platform = lead['host']
         key = (platform, session)
@@ -222,7 +223,7 @@ def lead_usage(evs):
         if saving > 0:
             payback = FRESH * (q[4] or q[0]) / saving
     return {'calls': calls, 'usd': usd, 'reread': reread, 'stored': stored, 'output': output,
-            'context': context, 'share': share, 'share_is_max': None in runs, 'payback': payback, 'by_host': dict(by_host)}
+            'context': context, 'share': share, 'share_is_max': None in runs, 'partial': partial, 'payback': payback, 'by_host': dict(by_host)}
 
 
 def spend_by_job(evs, lead_usd):
@@ -254,6 +255,8 @@ def job_line(spend, unknown):
 def lead_summary(evs, s):
     u = lead_usage(evs)
     jobs = job_line(spend_by_job(evs, u and u['usd']), sum(e['kind'] == 'run' and (e.get('usage') or {}).get('usd') is None for e in evs))
+    if jobs and u and u['partial']:
+        jobs += '; lead is higher: part of its time has no record'
     if u is None:
         return dict({'summary': 'lead session: usage unavailable'}, **({'jobs': jobs} if jobs else {})) if any(e['kind'] == 'lead' for e in evs) else None
     credits = []
@@ -266,7 +269,9 @@ def lead_summary(evs, s):
     if credits:
         summary += ' (' + ', '.join(credits) + ')'
     if u['share'] is not None:
-        summary += ', %s%.0f%% of this project\'s spend' % ('up to ' if u['share_is_max'] else '', 100 * u['share'])
+        summary += ', %s%.0f%% of this project\'s spend' % ('about ' if u['partial'] else 'up to ' if u['share_is_max'] else '', 100 * u['share'])
+    if u['partial']:
+        summary += '; earlier lead time without a session id not counted'
     if u['context'] is not None:
         summary += '; context %gk' % round(u['context'] / 1000)
     result = {'summary': summary, 'split': 'Rereading the conversation $%.2f, taking in new content $%.2f, writing $%.2f' %
@@ -459,7 +464,7 @@ def parse_output(platform, text):
                     said.append(block['text'])
         elif k == 'result':
             r['session'], r['report'] = d.get('session_id') or r['session'], d.get('result') or ''
-            r['usage'] = token_usage('claude', d.get('usage') or {})
+            r['usage'] = token_usage('claude', d['usage']) if d.get('usage') else None
             if d.get('is_error'):
                 r['error'] = str(d.get('result') or d.get('errors') or d.get('subtype') or 'unknown error')[:400]
     if r['usage']:
@@ -530,8 +535,16 @@ def save_notes(root, name, task, report):
         return
     # Keep everything: a stray closing remark does no harm, a lost fact does.
     lines, item, gap = [], r'\s*(?:[-*+]|\d+[.)])\s+', False
-    listed = False
+    listed, fence = False, None
     for x in text.split('\n'):
+        f = re.match(r'\s*(`{3,}|~{3,})(.*)$', x)
+        if fence or (f and lines):  # code: line breaks matter
+            lines[-1] += '\n' + x.rstrip()
+            if not fence:
+                fence = f.group(1)
+            elif f and f.group(1).startswith(fence) and not f.group(2).strip():
+                fence = None
+            continue
         if not x.strip():
             gap = True
             continue
@@ -549,7 +562,11 @@ def save_notes(root, name, task, report):
     p = agent_file(root, name)
     old = read_text(p)
     head, _, notes = old.partition('\n## Notes\n')
-    keep = (notes.strip().splitlines() + ['- (%s) %s' % (task, x) for x in lines])[-40:]
+    keep = notes.strip().splitlines() + ('\n'.join('- (%s) %s' % (task, x) for x in lines)).split('\n')
+    if len(keep) > 40:
+        keep = keep[-40:]
+        while keep[1:] and not keep[0].startswith('- '):  # do not start in the middle of a note
+            keep.pop(0)
     with open(p, 'w', encoding='utf-8') as f:
         f.write(head.rstrip() + '\n\n## Notes\n' + '\n'.join(keep) + '\n')
 
