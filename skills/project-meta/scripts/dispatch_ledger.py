@@ -67,12 +67,20 @@ from __future__ import annotations
 
 import argparse
 import datetime
-import fcntl
+import errno
 import json
 import os
 import subprocess
 import sys
+import time
+from contextlib import contextmanager
 from pathlib import Path
+from typing import Iterator, TextIO
+
+if os.name == "nt":
+    import msvcrt
+else:
+    import fcntl
 
 LEDGER = ".harness/dispatch-log.jsonl"
 CLAIMS = ".harness/dispatch-claims.jsonl"
@@ -341,6 +349,33 @@ def cmd_bypass_record(args: argparse.Namespace) -> int:
     return 0
 
 
+@contextmanager
+def _open_claims_for_update(path: Path) -> Iterator[TextIO]:
+    if os.name == "nt":
+        # Windows byte-range locks are mandatory. Use a separate file so
+        # ordinary readers can still read the claims ledger.
+        with path.with_suffix(path.suffix + ".lock").open("a+b") as lock:
+            lock.seek(0)
+            while True:
+                try:
+                    msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError as exc:
+                    if exc.errno != errno.EACCES:
+                        raise
+                    time.sleep(0.05)
+            try:
+                with path.open("a+", encoding="utf-8") as claims:
+                    yield claims
+            finally:
+                msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
+        return
+
+    with path.open("a+", encoding="utf-8") as claims:
+        fcntl.flock(claims, fcntl.LOCK_EX)
+        yield claims
+
+
 def cmd_claim(args: argparse.Namespace) -> int:
     """Atomically claim a task id for a worker.
 
@@ -356,14 +391,7 @@ def cmd_claim(args: argparse.Namespace) -> int:
     p = _claims_path(root)
     p.parent.mkdir(parents=True, exist_ok=True)
 
-    # Atomic claim: open (creating if absent) then lock before any read, so no
-    # two processes can both pass the duplicate-check and both append.
-    with p.open("a+", encoding="utf-8") as fh:
-        try:
-            fcntl.flock(fh, fcntl.LOCK_EX)
-        except OSError:
-            pass  # POSIX flock not available (e.g. some NFS mounts) — proceed unlocked
-
+    with _open_claims_for_update(p) as fh:
         # With the lock held, read the current contents and check for duplicate.
         fh.seek(0)
         raw = fh.read()
