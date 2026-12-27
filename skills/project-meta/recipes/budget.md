@@ -36,12 +36,12 @@ CLI: `python3 scripts/credit_pool.py <command>`, run inside the target repo; `-h
    ask the user, not to retry. When two platforms suit a task, use the one whose window resets first.
    Then write a brief with the goal, allowed scope, acceptance check, credit cap (stop and report when
    reached) in `.harness/pool/briefs/<task>.md`, and `crew.py run <task> --agent <name>`, which also does the
-   `start`. Contract-worthy runs go to `orchestration`.
+   `start`. Contract-worthy runs go to `orchestration`. See [Keep the lead small](../references/crew.md#keep-the-lead-small) when dispatching.
 5. **Accept.** `done <task> --status … --evidence …`. Evidence is reproducible: test output, a
    screenshot, an artifact that opens. Have a different platform check important results, and record
    `--checked-by`. A check that did not run is reported as not run, and the work is `partial`. `done` then
    forecasts whether the remaining credits still cover the first delivery; if it says SHORT, offer the user
-   three ways on: hand over to another platform, cut scope, or wait for the reset.
+   three ways on: hand over to another platform, cut scope, or wait for the reset. See [Keep the lead small](../references/crew.md#keep-the-lead-small) between tasks.
 6. **Learn.** `crew.py review` lists where cost or models surprised you; record causes that will recur.
 7. **Show it.** `render` after every node and decision, and open the page for the user.
 

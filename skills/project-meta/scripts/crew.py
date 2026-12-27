@@ -25,6 +25,7 @@ FLOOR = {'low': 2, 'mid': 2, 'high': 3}  # lowest tier allowed; tier 1 only with
 PRIOR_WEIGHT = 3.0   # the published figures count as this many of our own runs
 PRIOR_SPREAD = math.log(2) / 0.84  # P80 = 2 x P50, the spread seen between runs of one task
 TASKS_PER_SESSION = 3
+FRESH = 50000        # tokens a new lead session holds once it has read the brief and a few files
 NOTES_HEADING = '## Notes for next time'
 
 
@@ -78,69 +79,181 @@ def read_text(p):
 
 # ---------- usage from local logs ----------
 
+def log_paths(platform, session=None):
+    base = '~/.codex/sessions' if platform == 'codex' else '~/.claude/projects'
+    if session is not None and not re.fullmatch(r'[\w-]+', session):
+        return []
+    paths = glob.glob(os.path.join(os.path.expanduser(base), '**', '*%s.jsonl' % (session or '')), recursive=True)
+    if session:
+        name = session + '.jsonl'
+        paths = [p for p in paths if os.path.basename(p) == name or (platform == 'codex' and p.endswith('-' + name))]
+    return paths
+
+
+def host_session(platform):
+    if platform == 'claude':
+        return os.environ.get('CLAUDE_CODE_SESSION_ID') or None
+    if platform == 'codex':
+        session = os.environ.get('CODEX_THREAD_ID')
+        if session and log_paths(platform, session):
+            return session
+    return None
+
+
+def token_usage(platform, u):
+    if platform == 'codex':
+        c = u.get('cached_input_tokens', 0)
+        return {'input': u.get('input_tokens', 0) - c, 'cached': c, 'output': u.get('output_tokens', 0)}
+    w1 = (u.get('cache_creation') or {}).get('ephemeral_1h_input_tokens', 0)
+    return {'input': u.get('input_tokens', 0), 'cached': u.get('cache_read_input_tokens', 0), 'output': u.get('output_tokens', 0),
+            'write5m': u.get('cache_creation_input_tokens', 0) - w1, 'write1h': w1}
+
+
+def log_calls(platform, path):
+    """Yield timestamp, model and usage once per call, before callers filter by time."""
+    model, seen, messages = None, set(), {}
+    markers = ('"turn_context"', '"token_count"') if platform == 'codex' else ('"usage"',)
+    with open(path, encoding='utf-8', errors='replace') as f:
+        for line in f:
+            if not any(k in line for k in markers):
+                continue
+            try:
+                d = json.loads(line)
+                at = cp.epoch(d.get('timestamp'))
+            except (ValueError, AttributeError, TypeError, SystemExit):
+                continue
+            if platform == 'codex':
+                p = d.get('payload') or {}
+                if d.get('type') == 'turn_context':
+                    model = p.get('model')
+                elif p.get('type') == 'token_count' and at is not None:
+                    info = p.get('info') or {}
+                    u, total = info.get('last_token_usage'), info.get('total_token_usage')
+                    key = json.dumps(total, sort_keys=True) if total is not None else None
+                    if u and key not in seen:
+                        if key is not None:
+                            seen.add(key)
+                        yield at, model, token_usage(platform, u)
+            elif d.get('type') == 'assistant' and at is not None:
+                m = d.get('message') or {}
+                if m.get('usage') and m.get('model') != '<synthetic>':
+                    key = m.get('id') or len(messages)
+                    first = messages[key][0] if key in messages else at
+                    messages[key] = (first, m.get('model'), token_usage(platform, m['usage']))
+    yield from messages.values()
+
+
 def usage_by_model(days):
     """Tokens per model from both hosts' own logs. Web chat is not in them."""
     since, out = time.time() - days * 86400, {}
 
-    def add(platform, model, i, c, o, w5=0, w1=0):
-        a = out.setdefault(model, {'platform': platform, 'model': model, 'calls': 0, 'input': 0, 'cached': 0, 'output': 0, 'write5m': 0, 'write1h': 0})
-        for k, v in (('calls', 1), ('input', i), ('cached', c), ('output', o), ('write5m', w5), ('write1h', w1)):
-            a[k] += v
-
-    for f in glob.glob(os.path.expanduser('~/.codex/sessions/**/*.jsonl'), recursive=True):
-        if os.path.getmtime(f) < since:
-            continue
-        model, seen = None, set()
-        with open(f, encoding='utf-8', errors='replace') as fh:
-            for line in fh:
-                if '"turn_context"' not in line and '"token_count"' not in line:
-                    continue
-                try:
-                    d = json.loads(line)
-                except ValueError:
-                    continue
-                p = d.get('payload') or {}
-                if d.get('type') == 'turn_context':
-                    model = p.get('model')
-                elif p.get('type') == 'token_count' and p.get('info'):
-                    u, key = p['info'].get('last_token_usage'), json.dumps(p['info'].get('total_token_usage'))
-                    if u and model and key not in seen and cp.epoch(d['timestamp']) >= since:
-                        seen.add(key)
-                        c = u.get('cached_input_tokens', 0)
-                        add('codex', model, u['input_tokens'] - c, c, u['output_tokens'])
-    for f in glob.glob(os.path.expanduser('~/.claude/projects/**/*.jsonl'), recursive=True):
-        if os.path.getmtime(f) < since:
-            continue
-        msgs = {}
-        with open(f, encoding='utf-8', errors='replace') as fh:
-            for line in fh:
-                if '"usage"' not in line:
-                    continue
-                try:
-                    d = json.loads(line)
-                except ValueError:
-                    continue
-                m = d.get('message') or {}
-                if d.get('type') == 'assistant' and m.get('usage') and cp.epoch(d['timestamp']) >= since:
-                    msgs[m.get('id')] = (m.get('model'), m['usage'])
-        for model, u in msgs.values():
-            if model and not model.startswith('<'):
-                w1 = (u.get('cache_creation') or {}).get('ephemeral_1h_input_tokens', 0)
-                add('claude', model, u.get('input_tokens', 0), u.get('cache_read_input_tokens', 0), u.get('output_tokens', 0),
-                    u.get('cache_creation_input_tokens', 0) - w1, w1)
-    R = catalog()['models']
-    for a in out.values():
-        a['tokens'] = a['input'] + a['cached'] + a['output'] + a['write5m'] + a['write1h']
-        a['usd'] = cost_usd(R, a['model'], a)
+    for platform in HOSTS:
+        for path in log_paths(platform):
+            if os.path.getmtime(path) < since:
+                continue
+            for at, model, u in log_calls(platform, path):
+                if at >= since and model and not model.startswith('<'):
+                    out.setdefault((platform, model), collections.Counter()).update(u, calls=1)
+    R, rows = catalog()['models'], []
+    for (platform, model), totals in out.items():
+        a = dict(dict(write5m=0, write1h=0), **totals)
+        a.update(platform=platform, model=model, tokens=sum(totals.values()) - totals['calls'])
+        a['usd'] = cost_usd(R, model, a)
         a['usd_per_mtok'] = round(a['usd'] / a['tokens'] * 1e6, 4) if a['usd'] is not None and a['tokens'] else None
-    return sorted(out.values(), key=lambda a: -(a['usd'] or 0))
+        rows.append(a)
+    return sorted(rows, key=lambda a: -(a['usd'] or 0))
 
 
 def cost_usd(R, model, u):
     q = R.get(model)
-    if not q:
+    return round(sum(cost_parts(q, u)), 4) if q else None
+
+
+def cost_parts(q, u):
+    return (u['cached'] * q[1] / 1e6,
+            (u['input'] * q[0] + u.get('write5m', 0) * q[3] + u.get('write1h', 0) * q[4]) / 1e6,
+            u['output'] * q[2] / 1e6)
+
+
+def lead_usage(evs):
+    leads = [e for e in evs if e['kind'] == 'lead']
+    if not leads or not leads[-1].get('session'):
         return None
-    return round((u['input'] * q[0] + u['cached'] * q[1] + u['output'] * q[2] + u.get('write5m', 0) * q[3] + u.get('write1h', 0) * q[4]) / 1e6, 4)
+    R, logs, by_host = catalog()['models'], {}, collections.Counter()
+    calls, reread, stored, output, latest = 0, 0.0, 0.0, 0.0, None
+    for lead, next_lead in zip(leads, leads[1:] + [None]):
+        session = lead.get('session')
+        if not session:
+            continue
+        platform = lead['host']
+        key = (platform, session)
+        if key not in logs:
+            paths = log_paths(platform, session)
+            if not paths:
+                return None
+            try:
+                logs[key] = [row for path in paths for row in log_calls(platform, path)]
+            except OSError:
+                return None
+        for at, model, u in logs[key]:
+            if at < lead['at'] or (next_lead and at >= next_lead['at']):
+                continue
+            q = R.get(model)
+            if not q:
+                return None
+            r, s, o = cost_parts(q, u)
+            calls += 1
+            reread, stored, output = reread + r, stored + s, output + o
+            by_host[platform] += r + s + o
+            if next_lead is None and (latest is None or latest[0] <= at):
+                latest = (at, sum(u.values()) - u['output'], q)
+    if not calls:
+        return None
+    usd = reread + stored + output
+    runs = [(e.get('usage') or {}).get('usd') for e in evs if e['kind'] == 'run']
+    spend = usd + sum(x for x in runs if x is not None)
+    share = usd / spend if spend else None
+    context = payback = None
+    if latest:
+        _, context, q = latest
+        saving = (context - FRESH) * q[1]
+        if saving > 0:
+            payback = FRESH * (q[4] or q[0]) / saving
+    return {'calls': calls, 'usd': usd, 'reread': reread, 'stored': stored, 'output': output,
+            'context': context, 'share': share, 'share_is_max': None in runs, 'payback': payback, 'by_host': dict(by_host)}
+
+
+def lead_summary(evs, s):
+    u = lead_usage(evs)
+    if u is None:
+        return {'summary': 'lead session: usage unavailable'} if any(e['kind'] == 'lead' for e in evs) else None
+    credits = []
+    for platform, usd in u['by_host'].items():
+        v = (s['calibration'].get(platform) or {}).get('usd_per_credit')
+        if v and sum(v) > 0:
+            name = platform + ' ' if len(u['by_host']) > 1 else ''
+            credits.append('~%g %scredits' % (round(2 * usd / sum(v)), name))
+    summary = 'lead session: %d calls, $%.2f' % (u['calls'], u['usd'])
+    if credits:
+        summary += ' (' + ', '.join(credits) + ')'
+    if u['share'] is not None:
+        summary += ', %s%.0f%% of this project\'s spend' % ('up to ' if u['share_is_max'] else '', 100 * u['share'])
+    if u['context'] is not None:
+        summary += '; context %gk' % round(u['context'] / 1000)
+    result = {'summary': summary, 'split': 'Rereading the conversation $%.2f, taking in new content $%.2f, writing $%.2f' %
+              (u['reread'], u['stored'], u['output'])}
+    if u['payback'] is not None and u['payback'] <= 20:
+        lead = crew(evs)['lead']['host']
+        result['advice'] = 'start a new session now: it pays for itself after about %d calls. There, run: crew.py lead %s' % (max(1, round(u['payback'])), lead)
+    return result
+
+
+def print_lead_usage(evs, s):
+    lines = lead_summary(evs, s)
+    if lines:
+        print(lines['summary'])
+        if lines.get('advice'):
+            print(lines['advice'])
 
 
 # ---------- estimates ----------
@@ -273,24 +386,12 @@ def child_env(platform):
 
 def codex_usage(session, since):
     """A failed Codex run reports no usage, but its log has it."""
-    u, seen = {'input': 0, 'cached': 0, 'output': 0}, set()
-    for f in glob.glob(os.path.expanduser('~/.codex/sessions/**/*%s.jsonl' % session), recursive=True):
-        with open(f, encoding='utf-8', errors='replace') as fh:
-            for line in fh:
-                if '"token_count"' not in line:
-                    continue
-                try:
-                    d = json.loads(line)
-                except ValueError:
-                    continue
-                i = (d.get('payload') or {}).get('info') or {}
-                x, key = i.get('last_token_usage'), json.dumps(i.get('total_token_usage'))
-                if x and key not in seen and cp.epoch(d['timestamp']) >= since:
-                    seen.add(key)
-                    c = x.get('cached_input_tokens', 0)
-                    for k, v in (('input', x['input_tokens'] - c), ('cached', c), ('output', x['output_tokens'])):
-                        u[k] += v
-    return dict(u, tokens=sum(u.values())) if seen else None
+    u = collections.Counter()
+    for path in log_paths('codex', session):
+        for at, _, x in log_calls('codex', path):
+            if at >= since:
+                u.update(x)
+    return dict(u, tokens=sum(u.values())) if u else None
 
 
 def parse_output(platform, text):
@@ -309,9 +410,7 @@ def parse_output(platform, text):
             r['report'] = d['item'].get('text') or r['report']
             said.append(r['report'])
         elif k == 'turn.completed':
-            u = d.get('usage') or {}
-            c = u.get('cached_input_tokens', 0)
-            r['usage'] = {'input': u.get('input_tokens', 0) - c, 'cached': c, 'output': u.get('output_tokens', 0)}
+            r['usage'] = token_usage('codex', d.get('usage') or {})
         elif k in ('turn.failed', 'error'):
             r['error'] = str(d.get('error') or d.get('message'))[:400]
         elif k == 'rate_limit_event':
@@ -321,17 +420,19 @@ def parse_output(platform, text):
                 r['reading'] = {'platform': 'claude', 'used': round(a['utilization'] * 100, 1), 'reset': cp.epoch(a.get('resetsAt')),
                                 'weekly': None if b.get('utilization') is None else round(b['utilization'] * 100, 1),
                                 'weekly_reset': cp.epoch(b.get('resetsAt')), 'source': 'claude cli'}
+        elif k == 'assistant' and platform == 'claude':
+            r['session'] = d.get('session_id') or r['session']
+            for block in (d.get('message') or {}).get('content') or []:
+                if block.get('type') == 'text' and block.get('text'):
+                    said.append(block['text'])
         elif k == 'result':
-            u, cw = d.get('usage') or {}, (d.get('usage') or {}).get('cache_creation') or {}
-            w1 = cw.get('ephemeral_1h_input_tokens', 0)
-            r['session'], r['report'] = d.get('session_id'), d.get('result') or ''
-            r['usage'] = {'input': u.get('input_tokens', 0), 'cached': u.get('cache_read_input_tokens', 0), 'output': u.get('output_tokens', 0),
-                          'write5m': u.get('cache_creation_input_tokens', 0) - w1, 'write1h': w1}
+            r['session'], r['report'] = d.get('session_id') or r['session'], d.get('result') or ''
+            r['usage'] = token_usage('claude', d.get('usage') or {})
             if d.get('is_error'):
                 r['error'] = str(d.get('result'))[:400]
     if r['usage']:
         r['usage']['tokens'] = sum(r['usage'].values())
-    if len(said) > 1 and not r['usage']:  # cut short: keep what it said on the way
+    if said and not r['usage']:  # cut short: keep what it said on the way
         r['report'] = '\n\n'.join(said)
     return r
 
@@ -377,19 +478,38 @@ def must_lead(c, action):
         die('%s is the lead and this is a %s session. To take over: crew.py lead %s --why "<reason>"' % (c['lead']['host'], h, h))
 
 
-def c_lead(a):
-    root, plan, s, c = load()
-    if host() == 'worker':
+def record_lead(root, platform=None, why=None):
+    h = host()
+    if h == 'worker' and platform:
         die('workers may not take the lead')
-    if c['lead'] and c['lead']['host'] != a.host and not a.why:
-        die('%s leads now; pass --why to take over' % c['lead']['host'])
-    if not c['lead'] or c['lead']['host'] != a.host:
-        cp.append(root, 'lead', host=a.host, why=a.why)
-    c_brief(a)
+    if not platform and h not in HOSTS:
+        return cp.events(root)
+    session = host_session(h) if not platform or h == platform else None
+    with cp.locked(root):
+        evs = cp.events(root)
+        last = crew(evs)['lead']
+        if not platform and (not last or h != last['host'] or not session):
+            return evs
+        platform = platform or h
+        if last and last['host'] != platform and not why:
+            die('%s leads now; pass --why to take over' % last['host'])
+        if not last or last['host'] != platform or (session and session != last.get('session')):
+            evs.append(cp.append(root, 'lead', host=platform, why=why, session=session))
+    return evs
+
+
+def c_lead(a):
+    root = cp.find_root()
+    show_brief(root, record_lead(root, a.host, a.why))
 
 
 def c_brief(a):
-    root, plan, s, c = load()
+    root = cp.find_root()
+    show_brief(root, record_lead(root))
+
+
+def show_brief(root, evs):
+    plan, s, c = cp.load_plan(root), cp.fold(evs), crew(evs)
     print('# %s\nGoal: %s\nFirst delivery: %s\nLead: %s   Repo: %s' % (plan['title'], plan['goal'], plan.get('mvp') or '-', c['lead']['host'] if c['lead'] else 'none', root))
     print('\n## Credits')
     cp.print_pool(s)
@@ -419,6 +539,7 @@ def c_brief(a):
                 continue
             if x.get('status') in ('recorded', 'promoted', 'enforced'):
                 print('- ' + x['statement'])
+    print_lead_usage(evs, s)
 
 
 def c_hire(a):
@@ -479,6 +600,10 @@ def c_route(a):
         for t in d['tasks']:
             if t['id'] == a.task:
                 t.update(size=size, difficulty=hard, model=ok[0]['model'], platform=ok[0]['platform'], credits=ok[0]['credits'], basis=ok[0]['basis'])
+                if a.bulk:
+                    t['bulk'] = True
+                else:
+                    t.pop('bulk', None)
         with open(p, 'w', encoding='utf-8') as f:
             json.dump(d, f, ensure_ascii=False, indent=2)
         print('saved to the plan')
@@ -505,6 +630,12 @@ def c_run(a):
     tier = {m: p['tier'] for m, p in catalog()['profiles'].items()}
     if tier.get(g['model'], 9) < tier.get(t.get('model'), 0):
         die('%s is planned for %s, and %s runs the smaller %s; hire a fitting agent' % (a.task, t['model'], a.agent, g['model']))
+    floor = 1 if t.get('bulk') else FLOOR.get(t.get('difficulty'), 1)
+    if tier.get(g['model'], 9) < floor:
+        die('%s is below the minimum tier for %s difficulty; hire a fitting agent' % (g['model'], t['difficulty']))
+    st = s['open'].get(a.task)
+    if st and a.branch and a.branch != st['branch']:
+        die('%s is already open on %s; cannot run it on %s' % (a.task, st['branch'], a.branch))
     brief = read_text(cp.cdir(root, 'briefs', a.task + '.md'))
     if not brief:
         die('write the brief first: ' + cp.cdir(root, 'briefs', a.task + '.md'))
@@ -538,20 +669,21 @@ def c_run(a):
         r['usage'] = codex_usage(r['session'] or session, t0)
     if r['usage']:
         r['usage']['usd'] = cost_usd(catalog()['models'], g['model'], dict({'write5m': 0, 'write1h': 0}, **r['usage']))
-    if r['reading']:
-        cp.append(root, 'reading', **r['reading'])
     if timed_out:
         r['error'] = 'stopped after %g minutes' % limit
     elif p.returncode and not r['error']:
         r['error'] = 'exit code %s: %s' % (p.returncode, out.decode('utf-8', 'replace')[-300:])
-    n = 1 + sum(x['task'] == a.task for x in c['runs'])
-    os.makedirs(cp.cdir(root, 'runs'), exist_ok=True)
-    path = cp.cdir(root, 'runs', '%s-%d.md' % (a.task, n))
-    with open(path, 'w', encoding='utf-8') as f:
-        f.write(r['report'] or '(no report)\n')
-    cp.append(root, 'run', task=a.task, agent=a.agent, model=g['model'], effort=a.effort, session=r['session'] or session, usage=r['usage'],
-              minutes=round((time.time() - t0) / 60, 1), error=r['error'], report=path)
-    save_notes(root, a.agent, a.task, r['report'])
+    with cp.locked(root):
+        if r['reading']:
+            cp.append(root, 'reading', **r['reading'])
+        n = 1 + sum(e['kind'] == 'run' and e['task'] == a.task for e in cp.events(root))
+        os.makedirs(cp.cdir(root, 'runs'), exist_ok=True)
+        path = cp.cdir(root, 'runs', '%s-%d.md' % (a.task, n))
+        with open(path, 'w', encoding='utf-8') as f:
+            f.write(r['report'] or '(no report)\n')
+        cp.append(root, 'run', task=a.task, agent=a.agent, model=g['model'], effort=a.effort, session=r['session'] or session, usage=r['usage'],
+                  minutes=round((time.time() - t0) / 60, 1), error=r['error'], report=path)
+        save_notes(root, a.agent, a.task, r['report'])
     print('%s finished %s in %.1f min%s\nreport: %s' % (a.agent, a.task, (time.time() - t0) / 60, '; ' + '%.2fM tokens' % (r['usage']['tokens'] / 1e6) if r['usage'] else '', path))
     if r['error']:
         sys.exit('error: ' + r['error'])
@@ -580,7 +712,7 @@ def dashboard(root, plan, s, evs):
     cat, c, usage = catalog(), crew(evs), usage_by_model(30)
     prices, own = blended(cat, usage)
     obs = observations(plan, s, cat, prices)
-    return {'lead': c['lead'], 'agents': [g for g in c['agents'].values()], 'usage': usage,
+    return {'lead': c['lead'], 'lead_usage': lead_summary(evs, s), 'agents': [g for g in c['agents'].values()], 'usage': usage,
             'estimates': [{'size': z, 'what': cat['sizes'][z], 'samples': token_estimate(cat, obs, z)[2],
                            'models': [estimate(cat, s, obs, prices, z, m) for m, p in cat['profiles'].items() if p['tier'] in (2, 3)]} for z in SIZES]}
 
@@ -632,7 +764,7 @@ def main():
     p.add_argument('--days', type=float, default=7)
     cmd('review', c_review, 'where estimates or models were wrong')
     a = ap.parse_args()
-    if a.fn in (c_lead, c_hire, c_retire, c_route):  # not run: it would block everyone while the agent works
+    if a.fn in (c_hire, c_retire, c_route):
         with cp.locked(cp.find_root()):
             return a.fn(a)
     a.fn(a)

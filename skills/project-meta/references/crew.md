@@ -19,6 +19,21 @@ State lives in `.harness/pool/`, not in a conversation, so any session can pick 
 
 `crew.py run` for Claude uses the command line's own sign-in: the user runs `claude auth login` once.
 
+## Keep the lead small
+
+The lead settles scope and decisions, writes briefs, accepts work and talks to the user. Agents implement,
+run long tests and edit docs. The lead edits only when writing a brief would take longer than making the change.
+
+Every token brought into the lead is paid for again on each later call. Let agents read large files and report
+what matters, read diffs for changes, and cap command output.
+
+Start a new session at a natural break when `brief` or `done` advises it. Record decisions and briefs first.
+In the new session, `crew.py lead <host>` prints where things stand. After an hour's pause the cache is gone
+and the whole context is stored again, so a new session is cheaper than returning to a long one.
+
+Check with scripts first. Use a model review once per risky change, on the diff only, and turn its findings into
+checks. Lead spend is shown separately at API prices because the lead's work already contributes to task costs.
+
 ## Agents persist, sessions do not
 
 `hire` gives an agent a name, a model, a role and a notes file in `.harness/pool/agents/`. `run` resumes its last

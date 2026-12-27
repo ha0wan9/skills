@@ -19,6 +19,7 @@ import subprocess
 import sys
 import time
 import zipfile
+from bisect import bisect_right
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
@@ -177,16 +178,20 @@ def adopted(s):
     return next((b['id'] for b in s['branches'].values() if b['status'] == 'adopted'), None)
 
 
+def adopted_nodes(s):
+    branch = adopted(s)
+    if not branch:
+        return s['nodes'].values()
+    keep, at = [], head(s, branch)
+    while at in s['nodes']:
+        keep.append(s['nodes'][at])
+        at = s['nodes'][at].get('parent')
+    return reversed(keep)
+
+
 def done_tasks(s):
     """Tasks passed on the adopted route and the nodes it grew from; on any route while none is adopted."""
-    nodes = s['nodes'].values()
-    if adopted(s):
-        keep, at = [], head(s, adopted(s))
-        while at in s['nodes']:
-            keep.append(s['nodes'][at])
-            at = s['nodes'][at].get('parent')
-        nodes = keep
-    return {n['task'] for n in nodes if n['status'] == 'pass' and n.get('task')}
+    return {n['task'] for n in adopted_nodes(s) if n['status'] == 'pass' and n.get('task')}
 
 
 # ---------- reading quotas ----------
@@ -337,7 +342,11 @@ def spent_between(readings, t0, t1, others=()):
             approx = True  # whatever was burned just before the reset is not visible
         else:
             total += max(0, b['used'] - a['used']) * share
-    return round(total, 1), approx
+    return total, approx
+
+
+def shown_cost(cost):
+    return {p: round(c, 1) if c is not None else None for p, c in cost.items()}
 
 
 # ---------- calibration ----------
@@ -496,7 +505,7 @@ def forecast(plan, s, now=None):
     """Can the credits free now finish the first delivery, given how estimates have held up so far?"""
     byid = {t['id']: t for t in plan.get('tasks', [])}
     done, spent, guess = done_tasks(s), collections.Counter(), {}
-    for n in s['nodes'].values():  # failed attempts count toward the task that finally passed
+    for n in adopted_nodes(s):  # failed attempts count toward the task that finally passed
         t = byid.get(n.get('task'))
         c = (n.get('cost') or {}).get(t['platform']) if t else None
         if c is not None:
@@ -668,14 +677,22 @@ def c_done(a):
     take_readings(root, a)
     s, now = fold(events(root)), time.time()
     task = next(t for t in plan['tasks'] if t['id'] == a.task)
-    spans, began, on = [], {}, {t['id']: t['platform'] for t in plan['tasks']}
+    spans, began = [], {}
+    on = {t['id']: t['platform'] for t in plan['tasks']}
+    reading_times = {p: sorted(r['at'] for r in rs) for p, rs in s['readings'].items()}
     evs = events(root)
     for e in evs:
         if e['kind'] == 'start':
             began[e['task']] = e['at']
         elif e['kind'] == 'node' and e['task'] in began:
-            spans.append((e['task'], began.pop(e['task']), e['at']))
-    spans = [x for x in spans + [(i, x, now) for i, x in began.items()] if x[1] != st['at']]
+            i = e['task']
+            start = began.pop(i)
+            # A settled task could only share credits through its last reading.
+            times = reading_times.get(on.get(i), ())
+            j = bisect_right(times, e['at'])
+            if j and start <= times[j - 1]:
+                spans.append((i, start, times[j - 1]))
+    spans += [(i, x, now) for i, x in began.items() if (i, x) != (a.task, st['at'])]
     overlap = [i for i, x, y in spans if y > st['at']]
     shared = any(on.get(i) == task['platform'] for i in overlap)
     spans = [(x, y) for i, x, y in spans if on.get(i) == task['platform']]
@@ -695,13 +712,16 @@ def c_done(a):
            size=task.get('size'), difficulty=task.get('difficulty'), estimate=task['credits'], cause=a.cause, parent=head(s, st['branch']), branch=st['branch'], task=a.task, title=a.title or task['title'],
            status=a.status, evidence=a.evidence, metrics=metrics, cost=cost, approx=approx or shared,
            minutes=round((now - st['at']) / 60, 1), snapshot=snap, by=a.by or task['platform'], checked_by=a.checked_by)
-    print('%s %s %s cost %s%s' % (nid, a.task, a.status, cost, ' (approximate)' if approx or shared else ''))
+    print('%s %s %s cost %s%s' % (nid, a.task, a.status, shown_cost(cost), ' (approximate)' if approx or shared else ''))
     c = cost.get(task['platform'])
     if c is None:
         print('cost unknown: no %s reading on both sides of this task' % task['platform'])
     elif c > task['credits'][1]:
-        print('over P80 (%g > %g): tell the user before continuing' % (c, task['credits'][1]))
-    print_forecast(plan, fold(events(root)))
+        print('over P80 (%g > %g): tell the user before continuing' % (round(c, 1), task['credits'][1]))
+    evs = events(root)
+    s = fold(evs)
+    print_forecast(plan, s)
+    return evs, s
 
 
 def c_fork(a):
@@ -790,7 +810,7 @@ def c_status(a):
     for t in s['open'].values():
         print('running: %s on %s' % (t['task'], t['branch']))
     for n in s['nodes'].values():
-        print('%s [%s] %s %s cost %s' % (n['id'], n['branch'], n['status'], n['title'], n['cost']))
+        print('%s [%s] %s %s cost %s' % (n['id'], n['branch'], n['status'], n['title'], shown_cost(n['cost'])))
     for d in s['decisions'].values():
         if not d['chosen']:
             print('waiting for the user: %s %s' % (d['id'], d['question']))
@@ -908,7 +928,10 @@ def main():
     if os.environ.get('CREW_WORKER'):
         die('workers may not change the ledger; report back to the lead')
     with locked(find_root()):
-        a.fn(a)
+        result = a.fn(a)
+    if a.fn is c_done:
+        import crew
+        crew.print_lead_usage(*result)
 
 
 if __name__ == '__main__':
