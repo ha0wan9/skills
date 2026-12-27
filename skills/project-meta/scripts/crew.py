@@ -493,7 +493,7 @@ def section(report, heading):
             h = re.match(r' {0,3}(?:(#{1,6})[ \t]+|(?=\*\*|__))(.+)$', line)
             if h:
                 depth = len(h.group(1) or '') or 7  # bold used as a heading ranks below real ones
-                title, rest = known_heading(h.group(2))
+                title, rest = known_heading(re.sub(r'[ \t]+#+[ \t]*$', '', h.group(2)) if h.group(1) else h.group(2))
                 ours = title is not None
                 if title == name:
                     found, level, inside = [rest] if rest else [], depth, True
@@ -528,26 +528,24 @@ def save_notes(root, name, task, report):
     text = section(report, NOTES_HEADING)
     if text is None or is_none(text):
         return
-    text = text.split('\n')
-    if is_none(text[0]):
-        return
+    # Keep everything: a stray closing remark does no harm, a lost fact does.
     lines, item, gap = [], r'\s*(?:[-*+]|\d+[.)])\s+', False
     listed = False
-    for x in text:
+    for x in text.split('\n'):
         if not x.strip():
             gap = True
             continue
         if re.match(item, x):
             lines.append(re.sub(item, '', x, count=1).strip())
             listed = True
-        elif not listed:
-            lines.append(x.strip())
-        elif gap:
-            break  # prose after the list
+        elif listed and lines and (not gap or x[0] in ' \t'):
+            lines[-1] += ' ' + x.strip()  # more of the same list item
         else:
-            lines[-1] += ' ' + x.strip()  # a wrapped list item
+            lines.append(x.strip())
         gap = False
-    lines = lines[:5]
+    if is_none(lines[0]):
+        return
+    lines = lines[:10]
     p = agent_file(root, name)
     old = read_text(p)
     head, _, notes = old.partition('\n## Notes\n')
