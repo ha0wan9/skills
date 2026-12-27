@@ -655,7 +655,6 @@ def c_done(a):
     take_readings(root, a)
     s, now = fold(events(root)), time.time()
     task = next(t for t in plan['tasks'] if t['id'] == a.task)
-    others = [x for x in s['open'] if x != a.task]
     spans, began, on = [], {}, {t['id']: t['platform'] for t in plan['tasks']}
     evs = events(root)
     for e in evs:
@@ -663,11 +662,12 @@ def c_done(a):
             began[e['task']] = e['at']
         elif e['kind'] == 'node' and e['task'] in began:
             spans.append((e['task'], began.pop(e['task']), e['at']))
-    spans = [(x, y) for i, x, y in spans + [(i, x, now) for i, x in began.items()] if i != a.task and on.get(i) == task['platform'] and y > st['at']]
+    overlap = [(i, x, y) for i, x, y in spans + [(i, x, now) for i, x in began.items()] if i != a.task and y > st['at']]
+    spans = [(x, y) for i, x, y in overlap if on.get(i) == task['platform']]
     cost, approx = {}, False
     for p, rs in s['readings'].items():
         c, ap = spent_between(rs, st['at'], now, spans if p == task['platform'] else ())
-        if p == task['platform'] or (c and not others):
+        if p == task['platform'] or (c and not overlap):  # another platform's spend is ours only if nothing else ran
             cost[p] = c
             approx = approx or ap
     nid = 'n%d' % len(s['nodes'])
