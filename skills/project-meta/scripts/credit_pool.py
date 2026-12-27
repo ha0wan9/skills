@@ -29,7 +29,7 @@ WINDOW = 5 * 3600
 RESERVE = 0.15
 SAME_WINDOW = 1800  # reset times jitter by seconds; real windows are hours apart
 SKIP_DIRS = {'.git', 'node_modules', '__pycache__', '.venv', 'venv', 'dist', 'build', '.next'}
-SKIP_FILES = ['.env', '.env.*', '*.pem', '*.key', '*credentials*', 'id_rsa*', 'id_ed25519*', '.npmrc', '.netrc', '.pypirc', '*.p12', '*.pfx']
+SKIP_FILES = ['.env', '.env.*', '*.pem', '*.key', '*credentials*', 'id_rsa*', 'id_ed25519*', '.npmrc', '.netrc', '.pypirc', '*.p12', '*.pfx', '*.env', '.envrc', 'secrets.*']
 MAX_SNAPSHOT = 200 * 1024 * 1024
 STATUSES = ['pass', 'partial', 'fail']
 
@@ -63,7 +63,10 @@ def find_root(start=None):
         link = os.path.join(c, 'link')
         if os.path.isfile(link):  # a forked route points back to the shared ledger
             with open(link, encoding='utf-8') as f:
-                return f.read().strip()
+                shared = f.read().strip()
+            if not os.path.isfile(cdir(shared, 'plan.json')):
+                die('this route belongs to a pool at %s, which is not there' % shared)
+            return shared
         if os.path.isfile(os.path.join(c, 'plan.json')):
             return d
         up = os.path.dirname(d)
@@ -558,6 +561,7 @@ def snapshot(src, root, nid):
         return {'type': 'git', 'ref': git(src, 'rev-parse', 'HEAD')}
     files, size, skipped = [], 0, []
     listed = git(src, 'ls-files', '-coz', '--exclude-standard') if top else None  # leaves out what git ignores
+    tracked = set((git(src, 'ls-files', '-z') or '').split('\0')) if top else set()  # already in git, so no new leak
     src = long(src)
     if listed:
         walk = [(os.path.dirname(p), [], [os.path.basename(p)]) for p in (os.path.join(src, *x.split('/')) for x in listed.split('\0') if x)]
@@ -567,7 +571,8 @@ def snapshot(src, root, nid):
         dirs[:] = [x for x in dirs if x not in SKIP_DIRS and not (x == 'pool' and os.path.basename(d) == '.harness')]
         for n in names:
             p = os.path.join(d, n)
-            if any(fnmatch.fnmatch(n.lower(), g) for g in SKIP_FILES):
+            name = os.path.relpath(p, src).replace(os.sep, '/')
+            if os.path.islink(p) or (name not in tracked and any(fnmatch.fnmatch(n.lower(), g) for g in SKIP_FILES)):
                 skipped.append(os.path.relpath(p, src))
                 continue
             if not os.path.isfile(p):  # broken link
@@ -583,8 +588,8 @@ def snapshot(src, root, nid):
         for p in files:
             z.write(p, os.path.relpath(p, src))
     if skipped:
-        print('not in snapshot (may hold secrets): ' + ', '.join(skipped[:8]))
-    return {'type': 'zip', 'ref': rel}
+        print('not in snapshot (links, or may hold secrets): ' + ', '.join(skipped[:8]))
+    return {'type': 'zip', 'ref': rel, 'skipped': skipped}
 
 
 # ---------- commands ----------
@@ -677,7 +682,7 @@ def c_done(a):
     take_readings(root, a)
     s, now = fold(events(root)), time.time()
     task = next(t for t in plan['tasks'] if t['id'] == a.task)
-    spans, began = [], {}
+    spans, began, ended = [], {}, []
     on = {t['id']: t['platform'] for t in plan['tasks']}
     reading_times = {p: sorted(r['at'] for r in rs) for p, rs in s['readings'].items()}
     evs = events(root)
@@ -687,13 +692,14 @@ def c_done(a):
         elif e['kind'] == 'node' and e['task'] in began:
             i = e['task']
             start = began.pop(i)
+            ended.append((i, e['at']))
             # A settled task could only share credits through its last reading.
             times = reading_times.get(on.get(i), ())
             j = bisect_right(times, e['at'])
             if j and start <= times[j - 1]:
                 spans.append((i, start, times[j - 1]))
     spans += [(i, x, now) for i, x in began.items() if (i, x) != (a.task, st['at'])]
-    overlap = [i for i, x, y in spans if y > st['at']]
+    overlap = [i for i, y in ended if y > st['at']] + [i for i, x in began.items() if (i, x) != (a.task, st['at'])]
     shared = any(on.get(i) == task['platform'] for i in overlap)
     spans = [(x, y) for i, x, y in spans if on.get(i) == task['platform']]
     cost, approx = {}, False
@@ -741,11 +747,18 @@ def c_fork(a):
         os.makedirs(dest)
         with zipfile.ZipFile(cdir(root, snap['ref'])) as z:
             z.extractall(long(dest))
+            for i in z.infolist():  # extractall drops the executable bit
+                if os.name != 'nt' and i.external_attr >> 16:
+                    os.chmod(os.path.join(dest, i.filename), i.external_attr >> 16 & 0o777)
     os.makedirs(cdir(dest), exist_ok=True)
+    with open(cdir(dest, '.gitignore'), 'w', encoding='utf-8') as f:
+        f.write('*\n')  # the link below holds a local path
     with open(cdir(dest, 'link'), 'w', encoding='utf-8') as f:
         f.write(root)
     append(root, 'branch', id=a.name, title=a.title or a.name, dir=dest, why=a.why, stop=a.stop, compare=a.compare, **{'from': a.node})
     print('new route %s from %s at %s (the original is untouched; secret files such as .env are not copied)' % (a.name, a.node, dest))
+    if snap.get('skipped'):
+        print('left out: ' + ', '.join(snap['skipped'][:20]))
 
 
 def c_adopt(a):

@@ -372,7 +372,10 @@ def _open_claims_for_update(path: Path) -> Iterator[TextIO]:
         return
 
     with path.open("a+", encoding="utf-8") as claims:
-        fcntl.flock(claims, fcntl.LOCK_EX)
+        try:
+            fcntl.flock(claims, fcntl.LOCK_EX)
+        except OSError as exc:  # some network mounts have no locks
+            raise SystemExit(f"cannot lock {path}: {exc}. Nothing was written; use a local disk")
         yield claims
 
 

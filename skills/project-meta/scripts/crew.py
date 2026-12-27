@@ -432,7 +432,7 @@ def parse_output(platform, text):
                 r['error'] = str(d.get('result'))[:400]
     if r['usage']:
         r['usage']['tokens'] = sum(r['usage'].values())
-    if said and not r['usage']:  # cut short: keep what it said on the way
+    if said and (r['error'] or not r['usage']):  # cut short: keep what it said on the way
         r['report'] = '\n\n'.join(said)
     return r
 
