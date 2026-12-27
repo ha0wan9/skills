@@ -402,7 +402,8 @@ def find_cli(platform):
 def command(platform, exe, model, session, write, cwd, effort):
     if platform == 'codex':
         # resume takes no -s/-C, so the sandbox goes in as config and the folder as cwd
-        opts = ['--json', '-m', model, '-c', 'sandbox_mode="%s"' % ('workspace-write' if write else 'read-only'), '--effort', effort]
+        opts = ['--json', '-m', model, '-c', 'sandbox_mode="%s"' % ('workspace-write' if write else 'read-only'),
+                '-c', 'model_reasoning_effort="%s"' % effort]  # exec has no --effort
         if not cp.git(cwd, 'rev-parse', '--show-toplevel'):
             opts.append('--skip-git-repo-check')  # Codex wants git as an undo; here pool snapshots are the undo
         return [exe, 'exec'] + (['resume'] if session else []) + opts + ([session] if session else []) + ['-']
@@ -422,7 +423,7 @@ def child_env(platform):
 
 
 def codex_usage(session, since):
-    """A failed Codex run reports no usage, but its log has it."""
+    """This run's own calls, from the session log."""
     u = collections.Counter()
     for path in log_paths('codex', session):
         for at, _, x in log_calls('codex', path):
@@ -784,8 +785,10 @@ def c_run(a):
         p.kill()
         out, timed_out = p.communicate()[0], True
     r = parse_output(g['platform'], out.decode('utf-8', 'replace'))
-    if not r['usage'] and g['platform'] == 'codex' and (r['session'] or session):
-        r['usage'] = codex_usage(r['session'] or session, t0)
+    # A resumed Codex run prints the whole thread's usage, and a failed one none; the log has each call.
+    if g['platform'] == 'codex' and (session or not r['usage']):
+        sid = r['session'] or session
+        r['usage'] = codex_usage(sid, t0) if sid else None
     if r['usage']:
         r['usage']['usd'] = cost_usd(catalog()['models'], g['model'], dict({'write5m': 0, 'write1h': 0}, **r['usage']))
     if timed_out:

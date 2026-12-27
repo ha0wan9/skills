@@ -1494,6 +1494,15 @@ def check_capture_hook() -> None:
         require(not (Path(td) / "docs" / "backlog" / ".capture-dryrun.log").exists(), "minimal profile must disable capture")
 
 
+def check_crew_run() -> None:
+    """`crew.py run` for Codex, end to end against a stand-in CLI (scripts/test_crew.py)."""
+    import os
+
+    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+    r = subprocess.run([sys.executable, str(Path(__file__).with_name("test_crew.py"))], capture_output=True, text=True, env=env)
+    require(r.returncode == 0, "test_crew.py failed:\n" + r.stderr[-2000:])
+
+
 def check_skillmd_recipe_table_sync() -> None:
     """D2 router repair: SKILL.md Recipes table must contain every verb in the
     cli-command-patterns.md route table.
@@ -1746,6 +1755,7 @@ CHECKS = (
     check_capability_registry_consistency,
     check_board_cli,
     check_review_tier,
+    check_crew_run,
     check_inbox_concurrency,
     check_dashboard_wiki,
     check_capture_hook,
