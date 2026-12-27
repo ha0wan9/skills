@@ -55,7 +55,8 @@ get past it: give that part to another platform or check it yourself.
 
 Hire by standing role, not per task, and give each a `--job`: `build` (implements), `scout` (reads large files and
 sources, answers in a page) or `check` (reviews on another platform than the author). Two or three is usually enough.
-To label an agent hired before, `retire` it and `hire` the same name again; its notes and task count stay.
+To label an agent hired before, `retire` it and `hire` the same name again; its notes and task count stay, and its
+first label also covers its earlier unlabelled runs. A later change of job applies from then on.
 Runs are read-only unless `--write`; give writers their own folder with `--dir`. A git worktree keeps its data in
 the main repo, and an agent's sandbox may not be able to read that: if git fails there, use a separate clone
 (`git clone <repo> <folder>`) and bring the commit back with `git fetch <folder>`.

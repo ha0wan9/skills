@@ -226,12 +226,17 @@ def lead_usage(evs):
 
 
 def spend_by_job(evs, lead_usd):
-    """API-price spend of the lead and of each kind of agent."""
-    agents, out = crew(evs)['agents'], collections.OrderedDict(lead=lead_usd)
+    """API-price spend of the lead (None: unknown) and of each job an agent had at the time of the run."""
+    first, now, out = {}, {}, collections.OrderedDict() if lead_usd is None else collections.OrderedDict(lead=lead_usd)
     for e in evs:
+        if e['kind'] == 'agent' and e.get('job'):
+            first.setdefault(e['id'], e['job'])  # also labels runs from before jobs existed
+    for e in evs:
+        if e['kind'] == 'agent':
+            now[e['id']] = e.get('job')
         usd = (e.get('usage') or {}).get('usd') if e['kind'] == 'run' else None
         if usd is not None:
-            job = agents.get(e['agent'], {}).get('job') or 'other'
+            job = now.get(e['agent']) or first.get(e['agent']) or 'other'
             out[job] = out.get(job, 0) + usd
     return dict(out)
 
@@ -240,14 +245,15 @@ def job_line(spend, unknown):
     total = sum(spend.values())
     if not total:
         return None
-    line = 'spend by job: ' + ', '.join('%s %.0f%%' % (k, 100 * v / total) for k, v in spend.items())
+    line = 'spend by job%s: ' % ('' if 'lead' in spend else ', lead not counted') + ', '.join('%s %.0f%%' % (k, 100 * v / total) for k, v in spend.items())
     return line + ('; %d run%s without usage not counted' % (unknown, 's' * (unknown != 1)) if unknown else '')
 
 
 def lead_summary(evs, s):
     u = lead_usage(evs)
+    jobs = job_line(spend_by_job(evs, u and u['usd']), sum(e['kind'] == 'run' and (e.get('usage') or {}).get('usd') is None for e in evs))
     if u is None:
-        return {'summary': 'lead session: usage unavailable'} if any(e['kind'] == 'lead' for e in evs) else None
+        return dict({'summary': 'lead session: usage unavailable'}, **({'jobs': jobs} if jobs else {})) if any(e['kind'] == 'lead' for e in evs) else None
     credits = []
     for platform, usd in u['by_host'].items():
         v = (s['calibration'].get(platform) or {}).get('usd_per_credit')
@@ -263,7 +269,7 @@ def lead_summary(evs, s):
         summary += '; context %gk' % round(u['context'] / 1000)
     result = {'summary': summary, 'split': 'Rereading the conversation $%.2f, taking in new content $%.2f, writing $%.2f' %
               (u['reread'], u['stored'], u['output']),
-              'jobs': job_line(spend_by_job(evs, u['usd']), sum(e['kind'] == 'run' and (e.get('usage') or {}).get('usd') is None for e in evs))}
+              'jobs': jobs}
     if u['payback'] is not None and u['payback'] <= 20:
         lead = crew(evs)['lead']['host']
         result['advice'] = 'start a new session now: it pays for itself after about %d calls. There, run: crew.py lead %s' % (max(1, round(u['payback'])), lead)
@@ -462,9 +468,30 @@ def parse_output(platform, text):
 
 
 def section(report, heading):
-    """Text under a heading, up to the next one; None if the heading is missing."""
-    m = re.search(r'(?ms)^%s[ \t]*:?[ \t]*$(.*?)(?=^## |\Z)' % re.escape(heading), report.replace('\r\n', '\n'))
-    return m.group(1).strip() if m else None
+    """Text of the last section with this name, or None. Accepts any heading level, case and bold; skips code blocks."""
+    name, found, level, fence = heading.strip('# ').lower(), None, 0, None
+    inside = False
+    for line in report.splitlines():
+        f = re.match(r' {0,3}(`{3,}|~{3,})(.*)$', line)
+        if f and not fence:
+            fence = f.group(1)
+        elif f and f.group(1).startswith(fence) and not f.group(2).strip():
+            fence = None
+        elif not fence:
+            h = re.match(r' {0,3}(?:(#{1,6})[ \t]+|(?=\*\*|__))(.+)$', line)
+            if h:
+                depth = len(h.group(1) or '') or 7  # bold used as a heading ranks below real ones
+                title, colon, rest = re.sub(r'\*\*|__|[ \t]+#+[ \t]*$', '', h.group(2)).partition(':')
+                title = title.strip().lower()
+                ours = title in (OPEN_HEADING.strip('# ').lower(), NOTES_HEADING.strip('# ').lower())
+                if ours and title == name:
+                    found, level, inside = [rest.strip()] if rest.strip() else [], depth, True
+                    continue
+                if ours or (h.group(1) and depth <= level):
+                    inside = False
+        if inside:
+            found.append(line)
+    return None if found is None else '\n'.join(found).strip()
 
 
 def is_none(text):
@@ -490,7 +517,20 @@ def save_notes(root, name, task, report):
     text = section(report, NOTES_HEADING)
     if text is None or is_none(text):
         return
-    lines = [x.strip() for x in text.splitlines() if x.strip()][:5]
+    text = text.split('\n')
+    if is_none(text[0]):
+        return
+    lines, last = [], ''
+    listed = any(re.match(r'\s*[-*] ', x) for x in text)
+    for x in text:
+        if re.match(r'\s*[-*] ', x) or (x.strip() and not listed):
+            lines.append(x.strip())
+        elif x.strip() and last.strip() and lines:
+            lines[-1] += ' ' + x.strip()  # a wrapped list item
+        elif lines and not listed:
+            break  # plain text: first paragraph only
+        last = x
+    lines = lines[:5]
     p = agent_file(root, name)
     old = read_text(p)
     head, _, notes = old.partition('\n## Notes\n')
@@ -595,6 +635,10 @@ def c_hire(a):
     if not os.path.exists(agent_file(root, a.name)):
         with open(agent_file(root, a.name), 'w', encoding='utf-8') as f:
             f.write('# %s\n\n%s\n\n## Notes\n' % (a.name, a.role))
+    elif a.name in c['agents']:  # back under a new role: do not leave the old one in its file
+        head, mark, notes = read_text(agent_file(root, a.name)).partition('\n## Notes\n')
+        with open(agent_file(root, a.name), 'w', encoding='utf-8') as f:
+            f.write(head.replace(c['agents'][a.name]['role'], a.role) + mark + notes)
     cp.append(root, 'agent', id=a.name, platform=cat['profiles'][a.model]['platform'], model=a.model, role=a.role, job=a.job, session=a.session)
     print('%s is on the roster; its memory is %s' % (a.name, agent_file(root, a.name)))
 
@@ -724,13 +768,13 @@ def c_run(a):
                   minutes=round((time.time() - t0) / 60, 1), error=r['error'], report=path)
         save_notes(root, a.agent, a.task, r['report'])
     print('%s finished %s in %.1f min%s\nreport: %s' % (a.agent, a.task, (time.time() - t0) / 60, '; ' + '%.2fM tokens' % (r['usage']['tokens'] / 1e6) if r['usage'] else '', path))
+    todo = section(r['report'], OPEN_HEADING)
+    if todo is None and (r['report'] or not r['error']):
+        print('The report does not say what is unfinished or unchecked. Ask the agent before accepting it.')
+    elif todo and not is_none(todo):
+        print('Open points:\n' + todo)
     if r['error']:
         sys.exit('error: ' + r['error'])
-    todo = section(r['report'], OPEN_HEADING)
-    if todo is None:
-        print('The report does not say what is unfinished or unchecked. Ask the agent before accepting it.')
-    elif not is_none(todo):
-        print('Open points:\n' + todo)
     print('Check the result yourself, then: credit_pool.py done %s --status ... --evidence ...' % a.task)
 
 
