@@ -611,7 +611,9 @@ def c_done(a):
     same = [x for x in others for t in plan['tasks'] if t['id'] == x and t['platform'] == task['platform']]
     nid = 'n%d' % len(s['nodes'])
     snap = snapshot(os.path.abspath(a.dir) if a.dir else s['branches'][st['branch']].get('dir') or root, root, nid)
-    append(root, 'node', id=nid, parent=head(s, st['branch']), branch=st['branch'], task=a.task, title=a.title or task['title'],
+    run = next((e for e in reversed(events(root)) if e['kind'] == 'run' and e['task'] == a.task and e['at'] >= st['at']), {})
+    append(root, 'node', id=nid, model=a.model or run.get('model') or task.get('model'), usage=run.get('usage'), agent=run.get('agent'),
+           size=task.get('size'), difficulty=task.get('difficulty'), estimate=task['credits'], cause=a.cause, parent=head(s, st['branch']), branch=st['branch'], task=a.task, title=a.title or task['title'],
            status=a.status, evidence=a.evidence, metrics=metrics, cost=cost, approx=approx or bool(same),
            minutes=round((now - st['at']) / 60, 1), snapshot=snap, by=a.by or task['platform'], checked_by=a.checked_by)
     print('%s %s %s cost %s%s' % (nid, a.task, a.status, cost, ' (approximate)' if approx or same else ''))
@@ -723,6 +725,8 @@ def c_render(a):
             'open': list(s['open'].values()), 'decisions': list(s['decisions'].values()),
             'tiers': tiers(plan, s, a.hours, now) if plan['tasks'] else [], 'forecast': forecast(plan, s, now), 'reserve': RESERVE}
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import crew
+    data['crew'] = crew.dashboard(root, plan, s, events(root))
     import board  # same skill; owns the board store and the dashboard template
     from pathlib import Path
     r = Path(root)
@@ -777,6 +781,8 @@ def main():
     p.add_argument('--metric', action='append', metavar='name=value')
     p.add_argument('--by')
     p.add_argument('--checked-by')
+    p.add_argument('--model', help='model that did the work, if crew.py run did not record it')
+    p.add_argument('--cause', choices=['model', 'brief', 'environment'], help='why it failed; only `model` counts against the model')
     p.add_argument('--dir', help='folder to snapshot, if not the route folder')
     quota(p)
     p = cmd('fork', c_fork, 'new route from a node; never overwrites')

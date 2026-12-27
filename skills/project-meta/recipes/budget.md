@@ -16,29 +16,34 @@ delivery at 2h / 3h / 4h, track what it really costs, and keep earlier nodes rea
 ## Required references
 
 - [`references/credit-pool.md`](../references/credit-pool.md) — units, reading each platform, routing by cost
+- [`references/crew.md`](../references/crew.md) — lead, standing agents, model choice, estimates
 
 ## Workflow
 
 CLI: `python3 scripts/credit_pool.py <command>`, run inside the target repo; `-h` lists arguments.
 
+0. **Take the lead.** In an existing project run `crew.py lead <this host>` first; it prints where things stand.
 1. **Read the pool.** `init` once, then `read`; run `calibrate` the first time. A platform you cannot
    read is not connected. Never fill in a guessed number.
 2. **Propose the first delivery**: the smallest result the user can actually use to judge the
    direction. Write tasks to `.harness/pool/plan.json` in value order, `"mvp": true` on that set.
    Each has `id`, `title`, `platform`, `credits: [P50, P80]`, `minutes`, `needs`, `accept`, and
-   `"basis": "guess"` until the ledger holds a similar task. An existing build plan is the source.
+   `"basis": "guess"`. An existing build plan is the source. Then `crew.py route <task> --size … --difficulty …
+   --apply` replaces the guess with a model and a credit range.
 3. **Offer tiers.** `tiers 2 3 4`. For each, say what the user can do afterwards and what is left
    out; recommend one. If 2h cannot hold the first delivery, shrink the delivery, not the estimates.
 4. **Dispatch.** `start <task>` refuses when the task's P80 would eat the reserve; that is the point to
    ask the user, not to retry. When two platforms suit a task, use the one whose window resets first.
    Then write a brief with the goal, allowed scope, acceptance check, credit cap (stop and report when
-   reached), and the `done` command. Contract-worthy runs go to `orchestration`.
+   reached) in `.harness/pool/briefs/<task>.md`, and `crew.py run <task> --agent <name>`, which also does the
+   `start`. Contract-worthy runs go to `orchestration`.
 5. **Accept.** `done <task> --status … --evidence …`. Evidence is reproducible: test output, a
    screenshot, an artifact that opens. Have a different platform check important results, and record
    `--checked-by`. A check that did not run is reported as not run, and the work is `partial`. `done` then
    forecasts whether the remaining credits still cover the first delivery; if it says SHORT, offer the user
    three ways on: hand over to another platform, cut scope, or wait for the reset.
-6. **Show it.** `render` after every node and decision, and open the page for the user.
+6. **Learn.** `crew.py review` lists where cost or models surprised you; record causes that will recur.
+7. **Show it.** `render` after every node and decision, and open the page for the user.
 
 ## When to stop for the user
 

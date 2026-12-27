@@ -1,6 +1,6 @@
 ---
 name: project-meta
-description: "Bootstrap, audit, and evolve a repository agent-work harness via /project-meta commands — /project-meta init, status, validate, deliver, audit, budget. Manages canonical memory (AGENTS.md), local USER.md preference presets, and an existing agent-facing documentation framework with user-facing delivery; instantiates canonical templates; sets trigger policy and behavior guardrails; coordinates multi-agent dispatch with pre-commit delivery; pools Claude, Codex and Antigravity 5-hour windows into one credit budget with 2h/3h/4h scope tiers, spend tracking, rollback and parallel routes; handles mirror sync, multi-host manifests, phase-lock gates, and skill-critic pressure-testing; promotes validated lessons into durable knowledge. Use when starting work in a repo, repairing repo memory, improving agent instructions, coordinating or budgeting project work across agent platforms, authoring or auditing a skill, or turning validated lessons into durable harness updates."
+description: "Bootstrap, audit, and evolve a repository agent-work harness via /project-meta commands — /project-meta init, status, validate, deliver, audit, budget. Manages canonical memory (AGENTS.md), local USER.md preference presets, and an existing agent-facing documentation framework with user-facing delivery; instantiates canonical templates; sets trigger policy and behavior guardrails; coordinates multi-agent dispatch with pre-commit delivery; pools Claude, Codex and Antigravity 5-hour windows into one credit budget with 2h/3h/4h tiers, Claude or Codex as lead, persistent agents, model routing, usage estimates, rollback and parallel routes; handles mirror sync, multi-host manifests, phase-lock gates, and skill-critic pressure-testing; promotes validated lessons into durable knowledge. Use when starting work in a repo, repairing repo memory, improving agent instructions, coordinating or budgeting project work across agent platforms, authoring or auditing a skill, or making lessons durable."
 metadata: {version: 1.30.0, compat: [claude-code, codex], published: [claude-marketplace]}
 ---
 
@@ -16,7 +16,7 @@ This file is the router: trigger policy, arbitration, and routing summaries only
 Use this skill for any of these triggers:
 
 - Command: `/project-meta <command>` — `init`, `plan`, `roadmap`, `status`, `validate`, `deliver`, `audit`, `settings`, `budget`.
-- Budget: what fits in the current usage windows, how to split work across agent platforms, spend so far, or going back to an earlier node.
+- Budget: which host leads, standing agents, which model for a task, what fits in the current usage windows, how to split work across agent platforms, spend so far, or going back to an earlier node.
 - Bootstrap: entering a repo where agent instructions, memory, or read order matter.
 - Memory: creating, repairing, splitting, pruning, or syncing canonical memory files.
 - Harness: improving agent instructions, behavior guardrails, validation loops, or project operating rules.
@@ -134,6 +134,7 @@ Cross-cutting policy (route contract, reserved verbs, shared rules, footer contr
 | Codex-primary operating loop (durable threads, disk-backed memory, steering, check-ins) | [codex-operating-loop](references/codex-operating-loop.md), then `templates/codex-operating-loop.md` |
 | Project Board CRUD or board enforcement | [project-board-crud](references/project-board-crud.md) — `board.py` is the only writer; scaffold via `init --board` |
 | Credit pool: units, reading each platform, routing by cost, rollback vs parallel | [credit-pool](references/credit-pool.md); `scripts/credit_pool.py` |
+| Switch the lead between Claude and Codex, standing agents, model choice, usage estimates | [crew](references/crew.md); `scripts/crew.py` |
 | Mirror board rows to Linear | [linear-mirror](references/linear-mirror.md) + `recipes/mirror-linear.md`; push-only, interactive-only — never live-push headless |
 | Per-host manifests from canonical memory; mirror drift | [multi-host-manifests](references/multi-host-manifests.md); `scripts/render_host_manifests.py` (`--dry-run` previews) |
 | Pressure-test MUST-rules; design scenarios for a new MUST | [pressure-testing](references/pressure-testing.md); fixture `templates/pressure-test-scenarios.json`; run `scripts/pressure_test_skill.py` (enforcement: manual) |
