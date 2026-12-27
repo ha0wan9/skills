@@ -199,10 +199,16 @@ def done_tasks(s):
 
 # ---------- reading quotas ----------
 
+def codex_logs(name='*.jsonl'):
+    """Codex session logs, under CODEX_HOME when that is set."""
+    home = os.environ.get('CODEX_HOME') or os.path.expanduser('~/.codex')
+    return glob.glob(os.path.join(glob.escape(home), 'sessions', '**', name), recursive=True)
+
+
 def codex_reading():
     """Latest rate_limits with a real 5-hour window from local Codex logs."""
     best = None
-    files = glob.glob(os.path.expanduser('~/.codex/sessions/**/*.jsonl'), recursive=True)
+    files = codex_logs()
     for f in sorted(files, key=os.path.getmtime, reverse=True)[:12]:
         with open(f, encoding='utf-8', errors='replace') as fh:
             for line in fh:
@@ -361,7 +367,7 @@ def rates():
 
 def calibrate_codex(R):
     ev = []
-    for f in glob.glob(os.path.expanduser('~/.codex/sessions/**/*.jsonl'), recursive=True):
+    for f in codex_logs():
         model = None
         with open(f, encoding='utf-8', errors='replace') as fh:
             for line in fh:
