@@ -92,3 +92,16 @@ jobs:
           python3 skills/project-meta/scripts/cross_skill_redundancy.py . || true
           echo "::endgroup::"
           echo "advisory critics complete (informational; never fails the build)"
+
+  # The skill supports Windows; the rest of the floor runs on Linux only.
+  crew-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: crew.py run against a stand-in Codex (blocking)
+        run: python scripts/test_crew.py

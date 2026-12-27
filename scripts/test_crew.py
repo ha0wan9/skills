@@ -34,7 +34,7 @@ while args:
         print("error: unexpected argument '%s' found" % a)
         sys.exit(2)
 sys.stdin.read()
-folder = os.path.join(home, '.codex', 'sessions')
+folder = os.path.join(os.environ.get('CODEX_HOME') or os.path.join(home, '.codex'), 'sessions')
 os.makedirs(folder, exist_ok=True)
 log = os.path.join(folder, 'rollout-test-thread-1.jsonl')
 calls = []
@@ -69,6 +69,10 @@ class CrewRunCodex(unittest.TestCase):
         with open(fake, 'w') as f:
             f.write('#!%s\n%s' % (sys.executable, FAKE_CODEX))
         os.chmod(fake, 0o755)
+        if os.name == 'nt':  # Windows starts no shebang scripts
+            with open(fake + '.cmd', 'w') as f:
+                f.write('@"%s" "%s" %%*\n' % (sys.executable, fake))
+            fake += '.cmd'
         self.env = {k: v for k, v in os.environ.items() if not k.startswith(('CLAUDE', 'CODEX_', 'CREW_'))}
         self.env.update(HOME=self.home, USERPROFILE=self.home, CREW_CODEX=fake)
         self.run_script('credit_pool.py', 'init', '--title', 't', '--goal', 'g')
@@ -117,6 +121,37 @@ class CrewRunCodex(unittest.TestCase):
     def test_resumed_run_without_a_log_records_unknown_usage(self):
         self.dispatch()
         self.assertIsNone(self.dispatch(FAKE_LOSE_LOG='1')['usage'])
+
+    def codex_home(self):
+        self.env['CODEX_HOME'] = os.path.join(self.home, 'profiles', 'work [1]')  # brackets: a glob metacharacter
+        return os.path.join(self.env['CODEX_HOME'], 'sessions')
+
+    def test_codex_home_alone_is_not_a_codex_session(self):
+        self.codex_home()
+        self.assertEqual(self.dispatch()['usage']['tokens'], 1050)  # a plain terminal, with Claude as lead
+
+    def test_resumed_run_finds_its_log_under_codex_home(self):
+        folder = self.codex_home()
+        self.dispatch()
+        self.assertEqual(self.dispatch()['usage']['tokens'], 1050)
+        self.assertTrue(os.listdir(folder))
+
+    def test_quota_and_calibration_read_logs_under_codex_home(self):
+        folder = self.codex_home()
+        os.makedirs(folder)
+        with open(os.path.join(folder, 'rollout-quota.jsonl'), 'w') as f:
+            f.write(json.dumps({'timestamp': '2026-01-01T00:00:00Z', 'type': 'turn_context', 'payload': {'model': 'gpt-6.2-sol'}}) + '\n')
+            for n, used in ((1, 1), (2, 11)):
+                usage = {'input_tokens': 1000000 * n, 'cached_input_tokens': 0, 'output_tokens': 0}
+                f.write(json.dumps({'timestamp': '2026-01-01T00:0%d:00Z' % n, 'type': 'event_msg', 'payload': {
+                    'type': 'token_count', 'info': {'last_token_usage': usage, 'total_token_usage': usage},
+                    'rate_limits': {'primary': {'used_percent': used, 'window_minutes': 300, 'resets_at': 1767243600}}}}) + '\n')
+        self.run_script('credit_pool.py', 'read')
+        self.run_script('credit_pool.py', 'calibrate')
+        with open(os.path.join(self.repo, '.harness', 'pool', 'ledger.jsonl')) as f:
+            events = [e for e in map(json.loads, f) if e.get('platform') == 'codex']
+        self.assertEqual([e['used'] for e in events if e['kind'] == 'reading'], [11])
+        self.assertEqual([e['samples'] for e in events if e['kind'] == 'calibration'], [1])
 
 
 if __name__ == '__main__':

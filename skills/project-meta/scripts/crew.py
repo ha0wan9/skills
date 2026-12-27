@@ -40,7 +40,7 @@ def host():
         return 'worker'
     if os.environ.get('CLAUDECODE'):
         return 'claude'
-    if any(k.startswith('CODEX_') for k in os.environ):
+    if any(k.startswith('CODEX_') and k != 'CODEX_HOME' for k in os.environ):  # CODEX_HOME is a user setting
         return 'codex'
     return None
 
@@ -82,10 +82,13 @@ def read_text(p):
 # ---------- usage from local logs ----------
 
 def log_paths(platform, session=None):
-    base = '~/.codex/sessions' if platform == 'codex' else '~/.claude/projects'
     if session is not None and not re.fullmatch(r'[\w-]+', session):
         return []
-    paths = glob.glob(os.path.join(os.path.expanduser(base), '**', '*%s.jsonl' % (session or '')), recursive=True)
+    name = '*%s.jsonl' % (session or '')
+    if platform == 'codex':
+        paths = cp.codex_logs(name)
+    else:
+        paths = glob.glob(os.path.join(os.path.expanduser('~/.claude/projects'), '**', name), recursive=True)
     if session:
         name = session + '.jsonl'
         paths = [p for p in paths if os.path.basename(p) == name or (platform == 'codex' and p.endswith('-' + name))]
